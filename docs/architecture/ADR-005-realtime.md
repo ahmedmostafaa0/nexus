@@ -1,0 +1,2 @@
+# ADR-005 Real-time
+Socket.IO gateway: clients authenticate with access token, join `workspace:<id>` room after membership verification, presence tracked in-memory per socket. Server emits `task:updated`, `task:created`, `task:deleted`, `comment:created`, `notification:new`, `presence` events. Web invalidates TanStack queries on events. Redis adapter for Socket.IO is a documented scale-out step (single-instance in-memory otherwise).

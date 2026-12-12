@@ -1,0 +1,354 @@
+// Nexus database schema.
+// PostgreSQL via Neon: DATABASE_URL = pooled connection string (runtime),
+// DIRECT_URL = direct connection string (migrations). See ADR-007.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  MANAGER
+  MEMBER
+  VIEWER
+}
+
+enum PlanTier {
+  FREE
+  PRO
+  BUSINESS
+}
+
+enum TaskStatus {
+  BACKLOG
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum ProjectStatus {
+  PLANNING
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  TASK_UPDATED
+  COMMENT
+  MENTION
+  DUE_DATE
+  INVITATION
+  WORKSPACE
+  SYSTEM
+}
+
+model User {
+  id               String   @id @default(uuid())
+  email            String   @unique
+  passwordHash     String
+  name             String
+  avatarUrl        String?
+  emailVerified    Boolean  @default(false)
+  emailVerifiedAt  DateTime?
+  // notification preferences (JSON string)
+  notificationPrefs String  @default("{}")
+  bio              String?
+  timezone         String   @default("UTC")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  lastSeenAt       DateTime?
+
+  memberships      Membership[]
+  ownedWorkspaces  Workspace[] @relation("WorkspaceOwner")
+  createdProjects  Project[] @relation("ProjectCreator")
+  assignedTasks    TaskAssignee[]
+  comments         Comment[]
+  notifications    Notification[]
+  activityLogs     ActivityLog[]
+  refreshTokens    RefreshToken[]
+  emailTokens      EmailToken[]
+  uploadedFiles    Attachment[]
+  ownedInvitations Invitation[] @relation("InvitationInviter")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model EmailToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String   @unique
+  type      String // VERIFY_EMAIL | PASSWORD_RESET
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, type])
+}
+
+model Workspace {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  description String?
+  color       String?
+  ownerId     String
+  owner       User     @relation("WorkspaceOwner", fields: [ownerId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  memberships Membership[]
+  invitations Invitation[]
+  projects    Project[]
+  labels      Label[]
+  subscription Subscription?
+}
+
+model Membership {
+  id          String   @id @default(uuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        Role     @default(MEMBER)
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+}
+
+model Invitation {
+  id          String   @id @default(uuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  email       String
+  role        Role     @default(MEMBER)
+  tokenHash   String   @unique
+  invitedById String
+  invitedBy   User     @relation("InvitationInviter", fields: [invitedById], references: [id])
+  acceptedAt  DateTime?
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, email])
+  @@index([email])
+}
+
+model Project {
+  id            String        @id @default(uuid())
+  workspaceId   String
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name          String
+  description   String?
+  key           String        // e.g. WEB — short uppercase prefix
+  color         String        @default("#6366f1")
+  coverUrl      String?
+  status        ProjectStatus @default(ACTIVE)
+  priority      TaskPriority  @default(MEDIUM)
+  startDate     DateTime?
+  deadline      DateTime?
+  createdById   String
+  createdBy     User          @relation("ProjectCreator", fields: [createdById], references: [id])
+  archivedAt    DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  tasks         Task[]
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId, archivedAt])
+}
+
+model Label {
+  id          String   @id @default(uuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  color       String   @default("#6366f1")
+  createdAt   DateTime @default(now())
+
+  tasks       TaskLabel[]
+
+  @@unique([workspaceId, name])
+}
+
+model Task {
+  id            String       @id @default(uuid())
+  projectId     String
+  project       Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workspaceId   String // denormalized for tenant queries
+  title         String
+  description   String?
+  status        TaskStatus   @default(TODO)
+  priority      TaskPriority @default(MEDIUM)
+  startDate     DateTime?
+  dueDate       DateTime?
+  position      Float        @default(0)
+  archivedAt    DateTime?
+  createdById   String
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  completedAt   DateTime?
+
+  assignees     TaskAssignee[]
+  subtasks      Subtask[]
+  labels        TaskLabel[]
+  comments      Comment[]
+  attachments   Attachment[]
+  dependencies  TaskDependency[] @relation("TaskBlockedBy")
+  dependents    TaskDependency[] @relation("TaskBlocks")
+  activities    ActivityLog[]
+
+  @@index([projectId, status])
+  @@index([workspaceId, dueDate])
+  @@index([workspaceId, archivedAt])
+}
+
+model TaskAssignee {
+  taskId String
+  userId String
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, userId])
+}
+
+model Subtask {
+  id        String   @id @default(uuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  title     String
+  done      Boolean  @default(false)
+  position  Float    @default(0)
+  createdAt DateTime @default(now())
+}
+
+model TaskLabel {
+  taskId  String
+  labelId String
+  task    Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  label   Label  @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, labelId])
+}
+
+model TaskDependency {
+  taskId    String // blocked-by task
+  dependsOnId String // blocking task
+  task      Task   @relation("TaskBlockedBy", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOn Task   @relation("TaskBlocks", fields: [dependsOnId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, dependsOnId])
+}
+
+model Comment {
+  id        String   @id @default(uuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  body      String
+  parentId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([taskId, createdAt])
+}
+
+model Attachment {
+  id           String   @id @default(uuid())
+  taskId       String?
+  task         Task?    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  workspaceId  String
+  filename     String
+  storageKey   String
+  mimeType     String
+  size         Int
+  uploadedById String
+  uploadedBy   User     @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime @default(now())
+
+  @@index([workspaceId])
+}
+
+model Notification {
+  id          String           @id @default(uuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  type        NotificationType
+  title       String
+  body        String?
+  link        String?
+  readAt      DateTime?
+  createdAt   DateTime         @default(now())
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  workspaceId String
+  actorId     String
+  actor       User     @relation(fields: [actorId], references: [id])
+  action      String // e.g. task.created
+  entityType  String // task|project|workspace|comment|member
+  entityId    String?
+  taskId      String?
+  task        Task?    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  projectId   String?
+  metadata    String? // JSON
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([taskId, createdAt])
+}
+
+model Subscription {
+  id              String    @id @default(uuid())
+  workspaceId     String    @unique
+  workspace       Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  plan            PlanTier  @default(FREE)
+  status          String    @default("active") // active|trialing|past_due|canceled
+  stripeCustomerId String?
+  stripeSubscriptionId String?
+  currentPeriodEnd DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model WebhookEvent {
+  id        String   @id @default(uuid())
+  provider  String
+  eventId   String   @unique
+  type      String
+  processedAt DateTime @default(now())
+}

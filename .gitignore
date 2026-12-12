@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+.env
+.env.*
+!.env.example
+.env.local
+*.db
+*.db-journal
+uploads/
+coverage/
+.turbo/
+*.log
+.DS_Store

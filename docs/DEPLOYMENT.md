@@ -1,0 +1,200 @@
+# Nexus deployment guide
+
+Production stack: **Neon PostgreSQL** (database), **NestJS API** (Node 22),
+**Next.js web** (Node 22), optional **Cloudinary storage**, optional
+**SMTP**, optional **Stripe**. No Docker is required for local development or
+deployment. This guide is hosting-agnostic: any platform that runs Node 22
+processes (containers, VMs, PaaS) works — set the environment variables below
+and run the commands in order.
+
+## 1. Provision Neon PostgreSQL
+
+1. Create a Neon project (free tier is enough to start).
+2. Copy the **pooled** connection string → `DATABASE_URL`.
+3. Copy the **direct** connection string → `DIRECT_URL`.
+   Both must target the same database/branch. Keep them secret; never commit them.
+4. Pooled URL is for app runtime; Direct URL is used by Prisma migrations
+   (Prisma 6 `directUrl`), which pooled connections cannot perform reliably.
+
+## 2. Configure environment variables
+
+Copy `.env.example` values into your platform's secret store. Required in
+production (`NODE_ENV=production`) — the API refuses to boot without them:
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Neon pooled connection string |
+| `DIRECT_URL` | Neon direct connection string (migrations) |
+| `JWT_SECRET` | ≥32-char random secret. Generate: `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `JWT_REFRESH_SECRET` | ≥32-char random secret (generate separately) |
+| `WEB_URL` | Public web origin, e.g. `https://app.example.com` (no localhost) |
+| `CORS_ORIGIN` | Comma-separated deployed web origins (no localhost) |
+| `PORT` | Port the API listens on (platform-dependent) |
+
+Optional:
+
+| Variable | Purpose |
+|---|---|
+| `SMTP_HOST/PORT/USER/PASS/FROM` | Real email delivery (Gmail setup below). Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
+| `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | Cloudinary uploads (durable, ADR-008). Unset/`local` = disk under `UPLOAD_DIR` (fine for single-instance dev; uploads are lost on ephemeral redeploys) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | Live billing. Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` |
+| `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
+| `DUE_REMINDERS_ENABLED=false` | Disable the due-date reminder scan |
+
+Web app (`apps/web/.env.local` / platform env):
+
+```
+NEXT_PUBLIC_API_URL=https://<api-host>/api
+NEXT_PUBLIC_SOCKET_URL=https://<api-host>
+```
+
+## 3. Apply migrations (before first boot)
+
+```bash
+npm ci
+npm run db:deploy     # prisma migrate deploy — applies committed migrations, non-destructive
+npm run build         # API then web
+```
+
+`db:deploy` never resets or deletes data. Schema changes must go through
+`prisma migrate dev` (local) → commit the migration → `db:deploy` (CI/prod).
+Never use `prisma db push` in production.
+
+## 4. Start services
+
+```bash
+# API (NODE_ENV=production)
+npm --workspace @nexus/api run start        # node dist/main.js
+
+# Web
+npm --workspace @nexus/web run start        # next start
+```
+
+Health check: `GET /api/health` → `200 {status:"ok"}`; returns `503` when the
+database is unreachable. Point your platform's health/readiness probe here.
+
+## 5. Deployment order (first deploy & upgrades)
+
+1. Provision/verify Neon; set env vars on both services.
+2. Run `npm run db:deploy` (migrations) — safe to re-run; applied migrations are skipped.
+3. Build API and web; start API; verify `/api/health`.
+4. Start web with the production `NEXT_PUBLIC_*` URLs.
+5. Smoke-test: register → create workspace → create task → invite (check email
+   arrives) → upload/download an attachment.
+6. Configure Stripe webhook (if billing enabled) pointing at the API.
+
+## Local development (no Docker)
+
+1. `npm install`
+2. Put Neon connection strings in `apps/api/.env` (see `.env.example`).
+   For throwaway local work you can create a separate Neon branch.
+3. `npm run db:setup` — generate client, apply migrations, seed demo data
+   (seed refuses to run with `NODE_ENV=production`).
+4. `npm run dev` — API on :4000, web on :3000.
+
+## GitHub repository setup
+
+1. Create a private GitHub repository and push `main`.
+2. `.gitignore` excludes all `.env*` files (except `.env.example` with
+   placeholders only), `node_modules`, `.next`, `dist`, `uploads`, and `*.db`.
+   Before the first push, run `git status` and confirm no `.env*` (other than
+   `.env.example`) is staged.
+3. CI (`.github/workflows/ci.yml`) runs on push/PR: spins up an ephemeral
+   PostgreSQL 16 service, applies migrations with `npm run db:deploy`, builds
+   API + web, lints, and runs all tests. Its JWT values are throwaway CI-only
+   fixtures scoped to that ephemeral database — never reuse them anywhere real.
+4. Never commit real secrets; rotate any secret that was ever committed.
+
+## Gmail SMTP setup (email)
+
+Nexus sends mail via Nodemailer + SMTP (no Resend). Gmail works without a
+custom domain:
+
+1. On the Google account that will send mail, enable **2-Step Verification**
+   (Google Account → Security).
+2. Create an **App Password** (Google Account → Security → App passwords):
+   a 16-character password used only for SMTP. It is *not* the account
+   password. Treat it like a secret — host env vars only, never commit.
+3. Set on the API host:
+   - `SMTP_HOST=smtp.gmail.com`
+   - `SMTP_PORT=465` (implicit TLS) or `587` (STARTTLS) — both supported
+   - `SMTP_USER=<gmail address>`
+   - `SMTP_PASS=<app password>`
+   - `SMTP_FROM="Nexus <<gmail address>>"` — must match the account (or a
+     verified "Send as" alias), otherwise Gmail rewrites/rejects the header.
+4. Restart the API and test: register a new account and confirm the
+   verification email arrives. Password resets and workspace invitations use
+   the same transport. If SMTP is unset in production, mail is dropped and an
+   error is logged (recipient/subject only — never message bodies or tokens).
+5. Consumer Gmail limits sending (roughly 500 recipients/day; Workspace
+   accounts are higher). Fine for launch; move to a transactional provider
+   when volume grows. Check the account's Sent/labels folder and spam if a
+   test message seems missing before debugging credentials.
+
+## Cloudinary setup (file storage)
+
+1. Create a free Cloudinary cloud (dashboard.cloudary.com). Copy the cloud
+   name, API key, and API secret from the dashboard's API Keys page.
+2. Set on the API host: `STORAGE_DRIVER=cloudinary`,
+   `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`.
+   These are server-only: the SDK is used solely in the API, and secrets are
+   never sent to the frontend.
+3. **Check your plan's maximum upload size** (Cloudinary console →
+   Settings → Upload). Free-plan clouds cap file size (10MB); Nexus accepts
+   up to 25MB and the allowed types are images, PDF, plain text/Markdown,
+   Office documents, and ZIP (enforced server-side, with workspace
+   membership + plan storage quota checked before upload). Files larger than
+   the plan limit are rejected by Cloudinary and surfaced as a generic
+   upload-failed error.
+4. Files are stored as Cloudinary **raw** resources (public_id = the
+   server-generated storage key). Raw covers every allowed type without
+   transcoding; no image transforms are applied. Downloads are proxied
+   through the API after a membership check — raw URLs are never returned to
+   clients.
+5. Real integration test (staging): restart the API with the variables set →
+   sign in → open a task → attach a small file → download it → delete it →
+   confirm in the Cloudinary Media Library that the raw resource appears and
+   is removed after deletion. The driver is unit-tested with a mocked SDK;
+   this live pass is still required once (see Known operational limits).
+
+## Rollback
+
+- **Code:** redeploy the previous commit/build. Keep the previous API/web
+  build artifacts (or git commits) until the new deploy is verified.
+- **Database:** Prisma migrations are forward-only. `db:deploy` skips
+  already-applied migrations and running it again is safe. Never edit an
+  applied migration file and never use `prisma db push` in production.
+  Prefer additive migrations so an older build can keep running against a
+  newer schema during rollback.
+- **If a migration breaks production:** restore from Neon point-in-time
+  recovery (creates a new branch) or roll forward with a corrective
+  migration. Test the restore path on staging before you need it.
+
+## Backups
+
+- Neon point-in-time recovery retention depends on your plan — confirm the
+  window in the Neon console (Project → Settings) and enable the highest
+  retention your plan allows.
+- Create a manual Neon branch before any risky migration.
+- For an off-platform logical backup, dump via the direct connection:
+  `pg_dump "$DIRECT_URL" > nexus-backup.sql` from a trusted machine (never
+  commit the dump if it contains user data; store encrypted).
+- Uploaded files live in Cloudinary (or local disk if that driver is used —
+  local-disk uploads are **not** backed up by database backups).
+
+## Known operational limits
+
+- **Single API instance.** Presence, throttling counters, and Socket.IO rooms
+  are in-memory. Running multiple instances behind a load balancer requires a
+  Redis-backed Socket.IO adapter and shared throttling (not implemented).
+  Redis is **not** required today; do not assume horizontal scaling works.
+- **Due-date reminders** run as an in-process cron on the API instance
+  (every 10 minutes, de-duped per assignee/task). With multiple instances,
+  run the scan on one instance only or move it to a queue worker.
+- **File uploads** default to local disk; use the Cloudinary driver in
+  production unless the instance has durable storage. Downloads are proxied
+  through the API after a membership check (raw Cloudinary URLs are never
+  handed to clients).
+- **Live external integrations** (Gmail SMTP, Cloudinary, Stripe) are
+  unit/integration-tested with mocks and stubs. Verify each once against the
+  real service on staging; they are not claimed working until then.

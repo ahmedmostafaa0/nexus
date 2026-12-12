@@ -1,0 +1,3 @@
+# ADR-006 Files & billing
+Files: `StorageService` interface; default local-disk driver (validated size ≤25MB, MIME allowlist: images/pdf/text/office/zip) stored under `apps/api/uploads/<workspaceId>/` with generated keys; downloads require membership. Cloudinary driver available via env vars (see ADR-008; swap driver, same interface).
+Billing: plans FREE/PRO/BUSINESS with server-side entitlements (limits on members/projects; features flagged). Stripe (test mode) checkout via SDK when `STRIPE_SECRET_KEY` set; otherwise a clearly-labeled test-mode stub records a PENDING→ACTIVE subscription. Webhooks: signature verification when secret set, idempotent via `WebhookEvent` unique key, out-of-order tolerant.
