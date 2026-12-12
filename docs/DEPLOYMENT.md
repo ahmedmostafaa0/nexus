@@ -7,6 +7,35 @@ deployment. This guide is hosting-agnostic: any platform that runs Node 22
 processes (containers, VMs, PaaS) works — set the environment variables below
 and run the commands in order.
 
+## Recommended hosting architecture
+
+Nexus is a monorepo with **two deployable services** from one repository.
+Deploy them separately; do not assume one service can host both:
+
+| Service | What it is | Runs as |
+|---|---|---|
+| Web (`apps/web`) | Next.js 15 frontend (has a server-rendered route, `/projects/[projectId]`) | **Vercel** (native Next.js support), or any Node 22 host running `next start` |
+| API (`apps/api`) | NestJS + Socket.IO backend | **Fly.io or Railway** (or any host/VPS running a long-lived Node process) |
+
+**Why two services:** the API must run as one long-lived process — it holds
+Socket.IO connections, in-memory presence/throttling state, and the due-date
+reminder cron. Serverless/request-scoped platforms (Vercel Functions,
+Netlify Functions, scale-to-zero tiers) cannot run it. The web app, by
+contrast, is a standard Next.js deployment.
+
+**Before choosing an API host, verify:**
+- Outbound **SMTP ports 465/587 are allowed** (Gmail delivery depends on it;
+  some free tiers block SMTP ports — e.g. Render's free web services do).
+- The `PORT` environment variable is injected and the app must bind it
+  (both apps already do; web defaults to 3000, API to 4000).
+- Health check can target `GET /api/health`.
+- Exactly **one** API instance (in-memory state — see Known operational
+  limits). Pin replicas to 1.
+
+A single small VPS running both services under PM2/systemd also works and is
+the cheapest option, at the cost of more manual operations (TLS, process
+supervision, updates). Database stays on Neon regardless.
+
 ## 1. Provision Neon PostgreSQL
 
 1. Create a Neon project (free tier is enough to start).
@@ -41,7 +70,9 @@ Optional:
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
 | `DUE_REMINDERS_ENABLED=false` | Disable the due-date reminder scan |
 
-Web app (`apps/web/.env.local` / platform env):
+Web app (`apps/web/.env.local` / platform env). ⚠️ `NEXT_PUBLIC_*` values are
+baked in at **build time** — set them before building the web app, and rebuild
+redeploy the web service whenever they change:
 
 ```
 NEXT_PUBLIC_API_URL=https://<api-host>/api
@@ -62,13 +93,23 @@ Never use `prisma db push` in production.
 
 ## 4. Start services
 
+Exact per-service commands (install once at the repo root — npm workspaces):
+
 ```bash
-# API (NODE_ENV=production)
+# API — build, migrate (release step), then start (binds $PORT, default 4000)
+npm --workspace @nexus/api run build        # nest build → dist/main.js
+npm run db:deploy                           # release step, before/with deploy
 npm --workspace @nexus/api run start        # node dist/main.js
 
-# Web
+# Web — build (NEXT_PUBLIC_* must already be set), then start (binds $PORT, default 3000)
+npm --workspace @nexus/web run build        # next build
 npm --workspace @nexus/web run start        # next start
 ```
+
+On Fly.io/Railway use these as the build/start (and release) commands. On
+Vercel, import the repo, set the Root Directory to `apps/web` (or keep repo
+root and let Vercel detect the Next.js app), set the `NEXT_PUBLIC_*` env vars
+for the production environment, and deploy.
 
 Health check: `GET /api/health` → `200 {status:"ok"}`; returns `503` when the
 database is unreachable. Point your platform's health/readiness probe here.
@@ -94,7 +135,24 @@ database is unreachable. Point your platform's health/readiness probe here.
 
 ## GitHub repository setup
 
-1. Create a private GitHub repository and push `main`.
+The repo is initialized locally (branch `master`, no remote yet). Create the
+GitHub repository and push — check `git remote -v` first (expect none) and
+never force-push over existing history:
+
+```bash
+# Option A — GitHub CLI: create a private repo, add the remote, push
+gh repo create nexus --private --source=. --remote=origin --push
+
+# Option B — manual (github.com → New repository → Create, private)
+git remote add origin https://github.com/<username>/nexus.git
+git push -u origin master
+```
+
+GitHub's default branch is `main`; either push `master` as-is or rename
+first (`git branch -M main`, then `git push -u origin main`) — same history,
+no rewrite.
+
+1. Create a private GitHub repository and push (commands above).
 2. `.gitignore` excludes all `.env*` files (except `.env.example` with
    placeholders only), `node_modules`, `.next`, `dist`, `uploads`, and `*.db`.
    Before the first push, run `git status` and confirm no `.env*` (other than
@@ -198,3 +256,33 @@ custom domain:
 - **Live external integrations** (Gmail SMTP, Cloudinary, Stripe) are
   unit/integration-tested with mocks and stubs. Verify each once against the
   real service on staging; they are not claimed working until then.
+
+## Staging checklist (manual — nothing is deployed yet)
+
+**Accounts & integrations to create**
+- [ ] GitHub: private repo created, code pushed, first CI run green
+- [ ] Neon: staging project/branch; copy pooled + direct connection strings
+- [ ] Gmail: 2-Step Verification on + App Password created (see Gmail section)
+- [ ] Cloudinary: cloud created; keys copied; plan upload-size limit checked
+- [ ] Hosting: web host (Vercel) + API host (Fly.io/Railway — confirm SMTP
+      ports allowed, single instance); domains optional for staging
+
+**Configuration**
+- [ ] API host env vars set (table in §2): `NODE_ENV=production`, pooled
+      `DATABASE_URL`, direct `DIRECT_URL`, freshly generated `JWT_SECRET` +
+      `JWT_REFRESH_SECRET` (never reuse local/CI values)
+- [ ] `CORS_ORIGIN` / `WEB_URL` = deployed HTTPS web origin(s), no localhost
+- [ ] `SMTP_*` set (Gmail), `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_*` set
+- [ ] Web host: `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_SOCKET_URL` set **before**
+      the web build
+
+**Deploy & verify**
+- [ ] `npm run db:deploy` against staging Neon (uses `DIRECT_URL`)
+- [ ] Build + start API → `GET https://<api-host>/api/health` returns 200
+- [ ] Build + start web → open the staging URL in a browser
+- [ ] Smoke test: register → verification email arrives via Gmail → sign in →
+      create workspace + task → invite teammate (email arrives) → attach a
+      file, download it, delete it (Cloudinary) → realtime update in a second
+      browser window
+- [ ] If anything fails: read API host logs (never log secrets), fix env vars,
+      redeploy; roll back per the Rollback section if needed
