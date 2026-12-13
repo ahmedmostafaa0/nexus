@@ -20,7 +20,11 @@ import { HealthController } from './health.controller';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
+    // Single local env file at the repo root. Resolution is cwd-relative:
+    // workspace scripts run with cwd=apps/api (../../.env = repo root),
+    // while `node apps/api/dist/main.js` from the root finds ./.env.
+    // On deployed hosts env vars are injected directly and files are absent (fine).
+    ConfigModule.forRoot({ isGlobal: true, validate: validateEnv, envFilePath: ['../../.env', '.env'] }),
     ScheduleModule.forRoot(),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     CommonModule,

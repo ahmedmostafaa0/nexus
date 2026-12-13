@@ -14,8 +14,8 @@ Deploy them separately; do not assume one service can host both:
 
 | Service | What it is | Runs as |
 |---|---|---|
-| Web (`apps/web`) | Next.js 15 frontend (has a server-rendered route, `/projects/[projectId]`) | **Vercel** (native Next.js support), or any Node 22 host running `next start` |
-| API (`apps/api`) | NestJS + Socket.IO backend | **Fly.io or Railway** (or any host/VPS running a long-lived Node process) |
+| Web (`apps/web`) | Next.js 15 frontend (has a server-rendered route, `/projects/[projectId]`) | **Vercel** project `nexus` (Hobby plan — free, no credit card required) |
+| API (`apps/api`) | NestJS + Socket.IO backend | **Railway** service `nexus-server` (Free plan — $0, no credit card required); a long-lived Node process with WebSocket support |
 
 **Why two services:** the API must run as one long-lived process — it holds
 Socket.IO connections, in-memory presence/throttling state, and the due-date
@@ -23,18 +23,32 @@ reminder cron. Serverless/request-scoped platforms (Vercel Functions,
 Netlify Functions, scale-to-zero tiers) cannot run it. The web app, by
 contrast, is a standard Next.js deployment.
 
-**Before choosing an API host, verify:**
-- Outbound **SMTP ports 465/587 are allowed** (Gmail delivery depends on it;
-  some free tiers block SMTP ports — e.g. Render's free web services do).
-- The `PORT` environment variable is injected and the app must bind it
-  (both apps already do; web defaults to 3000, API to 4000).
-- Health check can target `GET /api/health`.
-- Exactly **one** API instance (in-memory state — see Known operational
-  limits). Pin replicas to 1.
+**Railway Free limits to plan around** (verified on railway.com/pricing):
+$0/month with $5 usage credits, **no credit card required**, and the Free
+plan does not expire. Per service: 1 vCPU / **0.5 GB RAM**, **1 replica**
+(matches the single-instance constraint), 500 MB volume max, **no custom
+domains** (use the `*.up.railway.app` URL), and services **sleep after
+5–10 minutes without outbound traffic**, waking on the next request.
+Consequences: due-date reminders may be delayed while asleep (the scan
+catches up on wake and de-dupes, and a single replica prevents double cron
+runs); Socket.IO clients reconnect after wake. RAM is enough for staging
+but not generous — watch Railway metrics if the API is OOM-killed.
 
-A single small VPS running both services under PM2/systemd also works and is
-the cheapest option, at the cost of more manual operations (TLS, process
-supervision, updates). Database stays on Neon regardless.
+**Providers evaluated and rejected** (official pricing/docs, 2026-12-13):
+the requirement is *free with no payment card anywhere*:
+- **Render** — free services require a payment method (suspended without
+  one) and **block outbound SMTP 25/465/587** on free instances.
+- **Fly.io** — Free plan states "Credit card required".
+- **Northflank** — Sandbox tier requires a valid payment method.
+- **Koyeb** — pricing page lists no free compute tier.
+- **Vercel for the API** — serverless functions cannot hold Socket.IO
+  connections or run the in-process cron; Vercel hosts the web only.
+
+Not yet verified on Railway: whether outbound SMTP (465/587) is permitted.
+Railway publishes no SMTP block, but treat it as unverified until the first
+staging email test passes — failures are loud in logs (never silent). Both
+apps bind the platform-injected `$PORT` (web defaults 3000, API 4000), and
+the health probe targets `GET /api/health`. Database stays on Neon.
 
 ## 1. Provision Neon PostgreSQL
 
@@ -70,7 +84,7 @@ Optional:
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
 | `DUE_REMINDERS_ENABLED=false` | Disable the due-date reminder scan |
 
-Web app (`apps/web/.env.local` / platform env). ⚠️ `NEXT_PUBLIC_*` values are
+Web app (root `.env` locally; Vercel project env vars when deployed). ⚠️ `NEXT_PUBLIC_*` values are
 baked in at **build time** — set them before building the web app, and rebuild
 redeploy the web service whenever they change:
 
@@ -106,10 +120,17 @@ npm --workspace @nexus/web run build        # next build
 npm --workspace @nexus/web run start        # next start
 ```
 
-On Fly.io/Railway use these as the build/start (and release) commands. On
-Vercel, import the repo, set the Root Directory to `apps/web` (or keep repo
-root and let Vercel detect the Next.js app), set the `NEXT_PUBLIC_*` env vars
-for the production environment, and deploy.
+**Railway (API):** create a service from the GitHub repo, name it
+`nexus-server`, Root Directory = repo root (leave unset). Build command:
+`npm ci && npm --workspace @nexus/api run build`. Pre-deploy/release
+command: `npm run db:deploy`. Start command:
+`npm --workspace @nexus/api run start`. Railway injects `PORT`; set the
+health-check path to `/api/health`, replicas to 1, and all §2 variables in
+the service's environment settings. **Vercel (web):** import the repo as
+project `nexus`, Root Directory = `apps/web`, Framework = Next.js. Set
+`NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_SOCKET_URL` to the deployed Railway
+URL **before** the first production build (changing them later requires a
+redeploy — they are baked in at build time).
 
 Health check: `GET /api/health` → `200 {status:"ok"}`; returns `503` when the
 database is unreachable. Point your platform's health/readiness probe here.
@@ -127,7 +148,9 @@ database is unreachable. Point your platform's health/readiness probe here.
 ## Local development (no Docker)
 
 1. `npm install`
-2. Put Neon connection strings in `apps/api/.env` (see `.env.example`).
+2. Copy `.env.example` to the **repo-root `.env`** (the single local env
+   file — NestJS, Prisma via the root `db:*` scripts, Jest, and Next.js all
+   load it from there) and put your Neon connection strings in it.
    For throwaway local work you can create a separate Neon branch.
 3. `npm run db:setup` — generate client, apply migrations, seed demo data
    (seed refuses to run with `NODE_ENV=production`).
@@ -187,7 +210,11 @@ custom domain:
 5. Consumer Gmail limits sending (roughly 500 recipients/day; Workspace
    accounts are higher). Fine for launch; move to a transactional provider
    when volume grows. Check the account's Sent/labels folder and spam if a
-   test message seems missing before debugging credentials.
+   test message seems missing before debugging credentials. A
+   `535-5.7.8 Username and Password not accepted` log line means Gmail
+   rejected the credentials: regenerate the App Password, make sure
+   `SMTP_USER` is the full Gmail address, and enter the App Password
+   **without** the display spaces (Gmail shows it grouped in 4s).
 
 ## Cloudinary setup (file storage)
 
@@ -257,6 +284,20 @@ custom domain:
   unit/integration-tested with mocks and stubs. Verify each once against the
   real service on staging; they are not claimed working until then.
 
+## Free-plan cost summary (verified 2026-12-13, official sources)
+
+| Service | Purpose | Required plan | Payment card required? |
+|---|---|---|---|
+| Vercel | Frontend (`nexus`) | Hobby (free) | **No** — vercel.com/pricing |
+| Railway | Backend (`nexus-server`) | Free ($0, $5/mo credits) | **No** — railway.com/pricing |
+| Neon | PostgreSQL | Free | No — existing free project runs without a payment method |
+| Cloudinary | File storage | Free cloud | No card to create the free cloud (confirm in console at signup) |
+| Gmail | Email | Existing Google account | No paid service |
+
+Total required cost: **$0** — no paid trials, no billing activation, no card
+verification. Providers rejected for requiring a card or blocking free-tier
+SMTP: Render, Fly.io, Northflank (see hosting architecture above).
+
 ## Staging checklist (manual — nothing is deployed yet)
 
 **Accounts & integrations to create**
@@ -264,8 +305,9 @@ custom domain:
 - [ ] Neon: staging project/branch; copy pooled + direct connection strings
 - [ ] Gmail: 2-Step Verification on + App Password created (see Gmail section)
 - [ ] Cloudinary: cloud created; keys copied; plan upload-size limit checked
-- [ ] Hosting: web host (Vercel) + API host (Fly.io/Railway — confirm SMTP
-      ports allowed, single instance); domains optional for staging
+- [ ] Hosting: Vercel project `nexus` (Hobby, free, no card) + Railway
+      service `nexus-server` (Free, no card; 1 replica; `*.up.railway.app`
+      URL); custom domains optional for staging
 
 **Configuration**
 - [ ] API host env vars set (table in §2): `NODE_ENV=production`, pooled
