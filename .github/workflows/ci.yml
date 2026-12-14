@@ -28,6 +28,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run db:deploy
+      - run: npm run db:generate
       - run: npm --workspace @nexus/api run build
       - run: npm --workspace @nexus/web run build
       - run: npm run lint

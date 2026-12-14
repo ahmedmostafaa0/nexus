@@ -1,0 +1,11 @@
+# Railway service configuration for the Nexus API (service: nexus-server).
+# Repo root is the service root; the API lives in apps/api (npm workspace).
+# DATABASE_URL/DIRECT_URL and all secrets come from Railway env vars — never commit values.
+[build]
+buildCommand = "npm ci && npm --workspace @nexus/api run build"
+
+[deploy]
+startCommand = "npm --workspace @nexus/api run start"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 300
+preDeployCommand = "npm run db:deploy"
