@@ -37,6 +37,13 @@ export function validateEnv(config: Record<string, unknown>): Record<string, unk
     errors.push('DATABASE_URL is required (Neon pooled connection string).');
   }
 
+  // Sandbox-only safeguard: this project must never hold live Stripe keys,
+  // in any environment. Test keys (sk_test_...) only.
+  const stripeKey = get('STRIPE_SECRET_KEY');
+  if (stripeKey && /^(sk|rk)_live_/.test(stripeKey)) {
+    errors.push('STRIPE_SECRET_KEY looks like a LIVE Stripe key. This project uses Stripe Sandbox/test keys only (sk_test_...) — live keys must never be configured here.');
+  }
+
   if (isProd) {
     if (!get('DIRECT_URL')) {
       errors.push('DIRECT_URL is required (Neon direct connection string, used for migrations).');

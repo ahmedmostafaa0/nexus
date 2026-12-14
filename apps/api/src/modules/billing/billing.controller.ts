@@ -30,6 +30,12 @@ export class BillingController {
     return this.billing.createCheckout(workspaceId, user.id, dto.tier);
   }
 
+  @ApiBearerAuth()
+  @Post('workspaces/:workspaceId/billing/portal')
+  portal(@CurrentUser() user: AuthUser, @Param('workspaceId') workspaceId: string) {
+    return this.billing.createPortalSession(workspaceId, user.id);
+  }
+
   /** Test-stub completion (no Stripe key configured). Real deployments rely on the webhook below. */
   @ApiBearerAuth()
   @Post('workspaces/:workspaceId/billing/complete-stub')

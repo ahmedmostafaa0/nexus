@@ -80,7 +80,7 @@ Optional:
 |---|---|
 | `SMTP_HOST/PORT/USER/PASS/FROM` | Real email delivery (Gmail setup below). Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
 | `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | Cloudinary uploads (durable, ADR-008). Unset/`local` = disk under `UPLOAD_DIR` (fine for single-instance dev; uploads are lost on ephemeral redeploys) |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | Live billing. Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | **Stripe Sandbox billing (test keys only — live `sk_live_…` keys are rejected at startup).** Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` (events listed in the Stripe Sandbox section below) |
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
 | `DUE_REMINDERS_ENABLED=false` | Disable the due-date reminder scan |
 
@@ -242,6 +242,51 @@ custom domain:
    is removed after deletion. The driver is unit-tested with a mocked SDK;
    this live pass is still required once (see Known operational limits).
 
+## Stripe Sandbox setup (billing)
+
+Billing runs exclusively against an **isolated Stripe Sandbox** account —
+never live keys, never real payments. The API refuses to boot if
+`STRIPE_SECRET_KEY` starts with `sk_live_` or `rk_live_`. Test-mode Checkout
+and the Customer Portal behave the same as in production Stripe, but
+entitlements are granted **only** by signed webhooks — never by the browser
+returning to `?billing=success`.
+
+1. Create a free Stripe account and work in **Test mode** (dashboard toggle).
+   No payment information is needed for test mode; do not enter card details
+   anywhere, and never enable live mode for this project.
+2. Create products matching the existing plan design — **Pro** ($12/mo) and
+   **Business** ($25/mo) monthly recurring prices. Copy each Price ID
+   (`price_…`) into `STRIPE_PRICE_PRO` / `STRIPE_PRICE_BUSINESS` on the API
+   host. (The app displays these same prices; the Price IDs are the source
+   of truth for what Checkout charges.)
+3. Copy the **test** secret key (`sk_test_…`) from Developers → API keys into
+   `STRIPE_SECRET_KEY` (API host env only — never a `NEXT_PUBLIC_*` variable,
+   never commit it).
+4. After the API is deployed, add a webhook endpoint in Developers →
+   Webhooks: `https://<railway-host>/api/billing/webhook`, subscribed to:
+   `checkout.session.completed`, `customer.subscription.created`,
+   `customer.subscription.updated`, `customer.subscription.deleted`,
+   `invoice.payment_failed`, `invoice.payment_succeeded`.
+   Copy **that endpoint's** signing secret (`whsec_…`) into the API host's
+   `STRIPE_WEBHOOK_SECRET`. Do not reuse a local Stripe CLI forwarding secret
+   for the deployed endpoint.
+5. Test (Sandbox only): sign in as a workspace Owner/Admin → Settings →
+   Billing → Upgrade → test card `4242 4242 4242 4242` (any future expiry,
+   any CVC) → back in Settings the plan updates once the webhook lands
+   (seconds). Failure paths: `4000 0000 0000 0002` (declined),
+   `4000 0000 0000 9995` (insufficient funds → `invoice.payment_failed` →
+   subscription status `past_due`). Cancellation/expiry arrives via
+   `customer.subscription.deleted` → plan returns to FREE. **Manage
+   subscription** (Settings → Billing) opens the Stripe Customer Portal for
+   plan changes and cancellation.
+6. Troubleshooting: `Invalid Stripe webhook signature` = the
+   `STRIPE_WEBHOOK_SECRET` doesn't belong to the endpoint that sent the
+   event (the API verifies against the exact raw body). Plan unchanged after
+   a test payment = check the endpoint's delivery log (Stripe dashboard →
+   Developers → Webhooks → your endpoint) and the API logs. Duplicate
+   deliveries are safe: processed event IDs are recorded in the database and
+   ignored on redelivery.
+
 ## Rollback
 
 - **Code:** redeploy the previous commit/build. Keep the previous API/web
@@ -280,9 +325,13 @@ custom domain:
   production unless the instance has durable storage. Downloads are proxied
   through the API after a membership check (raw Cloudinary URLs are never
   handed to clients).
-- **Live external integrations** (Gmail SMTP, Cloudinary, Stripe) are
-  unit/integration-tested with mocks and stubs. Verify each once against the
-  real service on staging; they are not claimed working until then.
+- **Live external integrations** (Gmail SMTP, Cloudinary, Stripe Sandbox) are
+  implemented and unit/integration-tested with mocks; none is claimed working
+  against the real service until its staging verification passes (a real
+  delivered email, a real upload/download round-trip, a Sandbox checkout
+  whose webhook updates the plan). The Stripe test stub is only a fallback
+  for when no Sandbox keys are configured — it never runs when
+  `STRIPE_SECRET_KEY` is set.
 
 ## Free-plan cost summary (verified 2026-12-13, official sources)
 
@@ -293,6 +342,7 @@ custom domain:
 | Neon | PostgreSQL | Free | No — existing free project runs without a payment method |
 | Cloudinary | File storage | Free cloud | No card to create the free cloud (confirm in console at signup) |
 | Gmail | Email | Existing Google account | No paid service |
+| Stripe Sandbox | Billing (test mode only) | Free Sandbox account | No — test mode needs no payment information; live keys are banned in this project |
 
 Total required cost: **$0** — no paid trials, no billing activation, no card
 verification. Providers rejected for requiring a card or blocking free-tier
@@ -305,6 +355,9 @@ SMTP: Render, Fly.io, Northflank (see hosting architecture above).
 - [ ] Neon: staging project/branch; copy pooled + direct connection strings
 - [ ] Gmail: 2-Step Verification on + App Password created (see Gmail section)
 - [ ] Cloudinary: cloud created; keys copied; plan upload-size limit checked
+- [ ] Stripe Sandbox: test-mode products/prices created (Pro $12/mo, Business
+      $25/mo — Price IDs into API env), `sk_test_…` copied; webhook endpoint
+      added after the API deploy (see Stripe Sandbox section)
 - [ ] Hosting: Vercel project `nexus` (Hobby, free, no card) + Railway
       service `nexus-server` (Free, no card; 1 replica; `*.up.railway.app`
       URL); custom domains optional for staging

@@ -54,4 +54,12 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_ENV: 'development', DATABASE_URL: 'postgresql://x/y' })).not.toThrow();
     expect(() => validateEnv({ NODE_ENV: 'development' })).toThrow(/DATABASE_URL/);
   });
+
+  it('rejects live Stripe keys in every environment (Sandbox only)', () => {
+    expect(() => validateEnv(prodEnv({ STRIPE_SECRET_KEY: 'sk_live_51H7example' }))).toThrow(/LIVE/);
+    expect(() =>
+      validateEnv({ NODE_ENV: 'development', DATABASE_URL: 'postgresql://x/y', STRIPE_SECRET_KEY: 'rk_live_abc' }),
+    ).toThrow(/LIVE/);
+    expect(() => validateEnv(prodEnv({ STRIPE_SECRET_KEY: 'sk_test_51H7example' }))).not.toThrow();
+  });
 });

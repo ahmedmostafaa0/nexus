@@ -379,6 +379,9 @@ function BillingTab() {
     queryFn: () => api(`/workspaces/${workspaceId}/billing`),
   });
 
+  const params = useSearchParams();
+  const billingParam = params.get('billing');
+
   const checkout = useMutation({
     mutationFn: async (tier: string) => {
       const data = await api<{ url: string; mode: string }>(`/workspaces/${workspaceId}/billing/checkout`, { method: 'POST', body: JSON.stringify({ tier }) });
@@ -395,6 +398,12 @@ function BillingTab() {
     onError: (e) => setError(e instanceof Error ? e.message : 'Checkout failed'),
   });
 
+  const portal = useMutation({
+    mutationFn: () => api<{ url: string }>(`/workspaces/${workspaceId}/billing/portal`, { method: 'POST' }),
+    onSuccess: (d) => { window.location.href = d.url; },
+    onError: (e) => setError(e instanceof Error ? e.message : 'Could not open the subscription portal'),
+  });
+
   if (!workspaceId) return null;
   const canManageBilling = !!current && ['OWNER', 'ADMIN'].includes(current.role);
   return (
@@ -408,6 +417,13 @@ function BillingTab() {
         </CardHeader>
         <CardContent className="space-y-3">
           <FormError message={error} />{notice && <FormSuccess message={notice} />}
+          {billingParam === 'success' && <FormSuccess message="Payment completed — Stripe is confirming your subscription; your plan updates here within seconds (refresh if it has not appeared yet)." />}
+          {billingParam === 'cancelled' && <p className="rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">Checkout was cancelled — no charge was made and your plan is unchanged.</p>}
+          {canManageBilling && sub.data?.plan && sub.data.plan !== 'FREE' && (
+            <Button variant="outline" onClick={() => portal.mutate()} disabled={portal.isPending}>
+              {portal.isPending ? 'Opening…' : 'Manage subscription'}
+            </Button>
+          )}
         </CardContent>
       </Card>
       <div className="grid gap-4 md:grid-cols-3">
