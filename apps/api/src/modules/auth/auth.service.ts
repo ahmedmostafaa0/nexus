@@ -58,7 +58,7 @@ export class AuthService {
       data: { email: dto.email.toLowerCase(), name: dto.name, passwordHash },
     });
     const raw = await this.createEmailToken(user.id, 'VERIFY_EMAIL', 24 * 60);
-    await this.mailer.sendVerification(user.email, user.name, `${this.webUrl()}/verify-email?token=${raw}`);
+    void this.mailer.sendVerification(user.email, user.name, `${this.webUrl()}/verify-email?token=${raw}`);
     const tokens = await this.issueTokens(user);
     return { user: this.publicUser(user), ...tokens };
   }
@@ -110,7 +110,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
     if (user && !user.emailVerified) {
       const raw = await this.createEmailToken(user.id, 'VERIFY_EMAIL', 24 * 60);
-      await this.mailer.sendVerification(user.email, user.name, `${this.webUrl()}/verify-email?token=${raw}`);
+      void this.mailer.sendVerification(user.email, user.name, `${this.webUrl()}/verify-email?token=${raw}`);
     }
     return { ok: true }; // always ok: no account enumeration
   }
@@ -119,7 +119,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
     if (user) {
       const raw = await this.createEmailToken(user.id, 'PASSWORD_RESET', 60);
-      await this.mailer.sendPasswordReset(user.email, `${this.webUrl()}/reset-password?token=${raw}`);
+      void this.mailer.sendPasswordReset(user.email, `${this.webUrl()}/reset-password?token=${raw}`);
     }
     return { ok: true };
   }

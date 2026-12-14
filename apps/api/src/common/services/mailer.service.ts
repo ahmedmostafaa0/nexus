@@ -26,6 +26,10 @@ export class MailerService {
         host,
         port: Number(this.config.get<string>('SMTP_PORT') ?? 587),
         secure: Number(this.config.get<string>('SMTP_PORT') ?? 587) === 465,
+        // Fail fast: unreachable SMTP must not stall request handlers for minutes.
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
         auth: this.config.get<string>('SMTP_USER')
           ? { user: this.config.get<string>('SMTP_USER'), pass: this.config.get<string>('SMTP_PASS') }
           : undefined,

@@ -118,7 +118,7 @@ export class WorkspacesService {
     });
     const inviter = await this.prisma.user.findUnique({ where: { id: userId } });
     const webUrl = process.env.WEB_URL ?? 'http://localhost:3000';
-    await this.mailer.sendInvitation(targetEmail, workspace.name, `${webUrl}/invitations/accept?token=${raw}`, inviter?.name ?? 'A teammate');
+    void this.mailer.sendInvitation(targetEmail, workspace.name, `${webUrl}/invitations/accept?token=${raw}`, inviter?.name ?? 'A teammate');
     if (existingUser) {
       await this.notifications.notify({
         userId: existingUser.id, workspaceId, type: 'INVITATION',

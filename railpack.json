@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "steps": {
+    "build": {
+      "commands": [
+        "npm ci && npm run db:generate && npm --workspace @nexus/api run build"
+      ]
+    }
+  },
+  "deploy": {
+    "startCommand": "npm run db:deploy && npm --workspace @nexus/api run start"
+  }
+}
