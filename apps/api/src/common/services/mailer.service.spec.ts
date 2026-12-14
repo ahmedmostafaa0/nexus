@@ -66,4 +66,34 @@ describe('MailerService', () => {
     );
     await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
   });
+
+  describe('Brevo HTTPS transport', () => {
+    const realFetch = global.fetch;
+    afterEach(() => { global.fetch = realFetch; });
+
+    it('uses the Brevo API when BREVO_API_KEY is set and never touches SMTP', async () => {
+      const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ messageId: 'brevo-1' }) });
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const svc = new MailerService(
+        fakeConfig({ NODE_ENV: 'production', BREVO_API_KEY: 'xkeysib-test', SMTP_FROM: 'Nexus <you@gmail.com>' }),
+      );
+      await svc.sendVerification('user@example.com', 'User', 'https://app.example.com/verify?token=y');
+      expect(mockCreateTransport).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+      expect((init.headers as Record<string, string>)['api-key']).toBe('xkeysib-test');
+      const body = JSON.parse(init.body as string);
+      expect(body.sender).toEqual({ name: 'Nexus', email: 'you@gmail.com' });
+      expect(body.to).toEqual([{ email: 'user@example.com' }]);
+      expect(body.subject).toBe('Verify your Nexus account');
+      expect(body.htmlContent).toContain('token=y');
+    });
+
+    it('swallows Brevo HTTP errors instead of throwing into request handlers', async () => {
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) }) as unknown as typeof fetch;
+      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', BREVO_API_KEY: 'bad-key' }));
+      await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
+    });
+  });
 });

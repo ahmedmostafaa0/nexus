@@ -4,11 +4,13 @@ import * as nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 
 /**
- * Email delivery over SMTP (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for
+ * Email delivery. Preferred transport is the Brevo HTTPS API when BREVO_API_KEY
+ * is set (some hosting egress blocks outbound SMTP ports entirely). Otherwise
+ * SMTP via Nodemailer (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for
  * implicit TLS or 587 for STARTTLS, SMTP_PASS = a Gmail App Password).
- * Without SMTP_HOST it falls back to a dev transport that discards mail and
+ * Without either it falls back to a dev transport that discards mail and
  * logs only recipient/subject — never bodies or links, which carry single-use
- * tokens. In production, missing SMTP config is an explicit error (mail is
+ * tokens. In production, missing config is an explicit error (mail is
  * dropped and logged as such) rather than a silent no-op.
  */
 @Injectable()
@@ -41,18 +43,55 @@ export class MailerService {
   }
 
   async send(to: string, subject: string, html: string): Promise<void> {
+    const brevoKey = this.config.get<string>('BREVO_API_KEY');
+    if (brevoKey) {
+      await this.sendViaBrevo(brevoKey, to, subject, html);
+      return;
+    }
     const hasSmtp = !!this.config.get<string>('SMTP_HOST');
     if (!hasSmtp && this.config.get<string>('NODE_ENV') === 'production') {
-      this.logger.error(`SMTP is not configured in production; email to=${to} subject="${subject}" dropped`);
+      this.logger.error(`No email transport configured in production; email to=${to} subject="${subject}" dropped`);
       return;
     }
     const from = this.config.get<string>('SMTP_FROM') ?? 'Nexus <no-reply@nexus.app>';
     try {
       const info = await this.getTransport().sendMail({ from, to, subject, html });
-      if (!hasSmtp) this.logger.log(`[dev-mail] to=${to} subject="${subject}" (SMTP not configured; message not delivered)`);
+      if (!hasSmtp) this.logger.log(`[dev-mail] to=${to} subject="${subject}" (no email transport configured; message not delivered)`);
       else this.logger.log(`mail sent to=${to} subject="${subject}" id=${info.messageId}`);
     } catch (err) {
       this.logger.error(`mail failed to=${to}: ${(err as Error).message}`);
+    }
+  }
+
+  private senderIdentity(): { name?: string; email: string } {
+    const raw =
+      this.config.get<string>('BREVO_FROM') ??
+      this.config.get<string>('SMTP_FROM') ??
+      this.config.get<string>('SMTP_USER') ??
+      'Nexus <no-reply@nexus.app>';
+    const match = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    if (match) return { name: match[1] || undefined, email: match[2].trim() };
+    return { email: raw.trim() };
+  }
+
+  private async sendViaBrevo(apiKey: string, to: string, subject: string, html: string): Promise<void> {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: { 'api-key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          sender: this.senderIdentity(),
+          to: [{ email: to }],
+          subject,
+          htmlContent: html,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) throw new Error(`Brevo API returned HTTP ${res.status}`);
+      const data = (await res.json().catch(() => null)) as { messageId?: string } | null;
+      this.logger.log(`mail sent (brevo) to=${to} subject="${subject}" id=${data?.messageId ?? 'unknown'}`);
+    } catch (err) {
+      this.logger.error(`mail failed (brevo) to=${to}: ${(err as Error).message}`);
     }
   }
 

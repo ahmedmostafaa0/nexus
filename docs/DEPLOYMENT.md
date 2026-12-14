@@ -44,9 +44,10 @@ the requirement is *free with no payment card anywhere*:
 - **Vercel for the API** — serverless functions cannot hold Socket.IO
   connections or run the in-process cron; Vercel hosts the web only.
 
-Not yet verified on Railway: whether outbound SMTP (465/587) is permitted.
-Railway publishes no SMTP block, but treat it as unverified until the first
-staging email test passes — failures are loud in logs (never silent). Both
+Verified on Railway Free (Dec 2026 staging): outbound SMTP on ports 587 and
+465 times out — the egress drops both, so Gmail SMTP cannot deliver from
+Railway. Use the Brevo HTTPS API (`BREVO_API_KEY`, see the Brevo section
+below) on Railway; failures remain loud in logs (never silent). Both
 apps bind the platform-injected `$PORT` (web defaults 3000, API 4000), and
 the health probe targets `GET /api/health`. Database stays on Neon.
 
@@ -78,7 +79,8 @@ Optional:
 
 | Variable | Purpose |
 |---|---|
-| `SMTP_HOST/PORT/USER/PASS/FROM` | Real email delivery (Gmail setup below). Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
+| `BREVO_API_KEY`, `BREVO_FROM` (optional) | Brevo HTTPS API email delivery — preferred transport when set (required on Railway, whose egress blocks SMTP). `BREVO_FROM` defaults to `SMTP_FROM`, then `SMTP_USER`, and must be a Brevo-verified sender |
+| `SMTP_HOST/PORT/USER/PASS/FROM` | SMTP email delivery (Gmail setup below), used only when `BREVO_API_KEY` is unset. Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
 | `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | Cloudinary uploads (durable, ADR-008). Unset/`local` = disk under `UPLOAD_DIR` (fine for single-instance dev; uploads are lost on ephemeral redeploys) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | **Stripe Sandbox billing (test keys only — live `sk_live_…` keys are rejected at startup).** Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` (events listed in the Stripe Sandbox section below) |
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
@@ -186,10 +188,21 @@ no rewrite.
    fixtures scoped to that ephemeral database — never reuse them anywhere real.
 4. Never commit real secrets; rotate any secret that was ever committed.
 
+## Brevo HTTPS API setup (email, preferred on Railway)
+
+Railway Free egress blocks outbound SMTP 587/465 (verified in staging logs:
+connection timeouts), so Gmail SMTP cannot deliver from Railway. When
+`BREVO_API_KEY` is set, the mailer sends via the Brevo HTTPS API instead;
+SMTP settings are then ignored. Brevo free tier needs no payment card:
+create an account, verify your sender address (Settings → Senders — a
+confirmation email to your Gmail is enough for single-sender sending), copy
+an API key (Settings → API Keys), and set `BREVO_API_KEY` plus optionally
+`BREVO_FROM="Nexus <you@gmail.com>"` on the server. Never commit the key.
+
 ## Gmail SMTP setup (email)
 
-Nexus sends mail via Nodemailer + SMTP (no Resend). Gmail works without a
-custom domain:
+Nexus can also send mail via Nodemailer + SMTP when `BREVO_API_KEY` is unset
+and the host permits outbound SMTP. Gmail works without a custom domain:
 
 1. On the Google account that will send mail, enable **2-Step Verification**
    (Google Account → Security).
