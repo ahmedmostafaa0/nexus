@@ -41,6 +41,9 @@ export function TaskForm({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['tasks'] });
       qc.invalidateQueries({ queryKey: ['dashboard'] });
+      // Project header (progress counts) reads ['project', id] — keep it fresh.
+      if (projectId) qc.invalidateQueries({ queryKey: ['project', projectId] });
+      if (initial?.id) qc.invalidateQueries({ queryKey: ['task', initial.id] });
       onClose();
     },
     onError: (e) => setError(e instanceof Error ? e.message : 'Could not save task'),

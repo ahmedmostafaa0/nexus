@@ -30,9 +30,10 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 function BarChart({ data }: { data: { date: string; completed: number }[] }) {
-  const max = Math.max(1, ...data.map((d) => d.completed));
+  const peak = data.reduce((m, d) => Math.max(m, d.completed), 0);
+  const max = Math.max(1, peak); // scale floor only — not the reported peak
   return (
-    <div className="flex h-32 items-end gap-1" role="img" aria-label={`Task completions over the last 14 days, peak ${max} in a day`}>
+    <div className="flex h-32 items-end gap-1" role="img" aria-label={`Task completions over the last 14 days, peak ${peak} in a day`}>
       {data.map((d) => (
         <div key={d.date} className="group relative flex flex-1 flex-col items-center justify-end" title={`${d.date}: ${d.completed} completed`}>
           <div

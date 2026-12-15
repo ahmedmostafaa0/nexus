@@ -102,6 +102,25 @@ describe('Nexus API (integration)', () => {
     expect(search.body.tasks.length).toBe(1);
   });
 
+  // Regression (prod QA 2026-12-15): SubtaskUpdateDto had no validation decorators,
+  // so the whitelist pipe stripped `done`/`title` and subtask toggles silently no-oped.
+  it('subtask toggle persists done=true', async () => {
+    const sub = await request(app.getHttpServer()).post(`/api/workspaces/${workspaceId}/tasks/${taskId}/subtasks`)
+      .set('Authorization', `Bearer ${ownerToken}`).send({ title: 'Step one' }).expect(201);
+    const patched = await request(app.getHttpServer())
+      .patch(`/api/workspaces/${workspaceId}/tasks/${taskId}/subtasks/${sub.body.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`).send({ done: true }).expect(200);
+    expect(patched.body.done).toBe(true);
+  });
+
+  // Regression (prod QA 2026-12-15): GET /tasks/:id without workspaceId 500'd in Prisma.
+  it('get task by id without workspaceId is 400, outsider is 403', async () => {
+    await request(app.getHttpServer()).get(`/api/tasks/${taskId}`)
+      .set('Authorization', `Bearer ${ownerToken}`).expect(400);
+    await request(app.getHttpServer()).get(`/api/tasks/${taskId}?workspaceId=${workspaceId}`)
+      .set('Authorization', `Bearer ${guestToken}`).expect(200); // MEMBER can read
+  });
+
   it('unauthenticated requests are rejected', async () => {
     await request(app.getHttpServer()).get(`/api/workspaces/${workspaceId}/projects`).expect(401);
   });

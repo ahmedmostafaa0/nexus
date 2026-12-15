@@ -167,6 +167,7 @@ export class TasksService {
   }
 
   async getOne(workspaceId: string, taskId: string, userId: string) {
+    if (!workspaceId) throw new BadRequestException('workspaceId query parameter is required');
     await this.rbac.getMembership(workspaceId, userId);
     await this.assertTask(workspaceId, taskId);
     const task = await this.prisma.task.findUnique({

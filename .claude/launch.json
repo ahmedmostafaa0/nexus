@@ -12,6 +12,10 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["--workspace", "@nexus/web", "run", "start"],
       "port": 3000
+    },
+    {
+      "name": "prod",
+      "url": "https://nexus-xi-ashen.vercel.app"
     }
   ]
 }

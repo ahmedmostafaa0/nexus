@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
 import { CurrentUser, AuthUser } from '../../common/decorators/current-user.decorator';
 import { TasksService } from './tasks.service';
 import {
@@ -7,7 +8,11 @@ import {
   CreateTaskDto, MoveTaskDto, UpdateTaskDto,
 } from './tasks.dto';
 
-class SubtaskUpdateDto { title?: string; done?: boolean }
+// Decorators are required: the global ValidationPipe whitelists (strips) undecorated fields.
+class SubtaskUpdateDto {
+  @IsOptional() @IsString() @MaxLength(200) title?: string;
+  @IsOptional() @IsBoolean() done?: boolean;
+}
 
 @ApiTags('tasks')
 @ApiBearerAuth()

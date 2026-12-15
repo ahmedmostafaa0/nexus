@@ -51,6 +51,9 @@ export function TaskDetail({
     qc.invalidateQueries({ queryKey: ['tasks'] });
     qc.invalidateQueries({ queryKey: ['dashboard'] });
     qc.invalidateQueries({ queryKey: ['activity'] });
+    // Project header/list progress counts derive from the project queries.
+    qc.invalidateQueries({ queryKey: ['projects'] });
+    if (task?.projectId) qc.invalidateQueries({ queryKey: ['project', task.projectId] });
   };
 
   const setStatus = useMutation({

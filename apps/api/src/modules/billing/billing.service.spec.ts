@@ -124,6 +124,33 @@ describe('BillingService Stripe webhooks', () => {
     expect(prisma.subscription.upsert).not.toHaveBeenCalled();
   });
 
+  // Regression (prod QA 2026-12-15): Stripe delivers subscription.created
+  // (status `incomplete`) possibly AFTER checkout.session.completed activated
+  // the plan. The stale event must not downgrade PRO/active to FREE/canceled.
+  it('ignores a stale incomplete subscription event for an entitled workspace', async () => {
+    const { svc, prisma } = await buildService();
+    prisma.subscription.findUnique.mockResolvedValue({ workspaceId: 'ws1', plan: 'PRO', status: 'active' });
+    mockConstructEvent.mockReturnValue({
+      id: 'evt_stale', type: 'customer.subscription.created',
+      data: { object: { id: 'sub_1', customer: 'cus_1', status: 'incomplete', metadata: { workspaceId: 'ws1', tier: 'PRO' } } },
+    });
+    const res = await svc.handleWebhook(Buffer.from('{}'), 'sig');
+    expect(res).toMatchObject({ ignored: 'stale-status' });
+    expect(prisma.subscription.upsert).not.toHaveBeenCalled();
+  });
+
+  it('records incomplete status (not canceled) before first payment', async () => {
+    const { svc, prisma } = await buildService();
+    mockConstructEvent.mockReturnValue({
+      id: 'evt_inc', type: 'customer.subscription.created',
+      data: { object: { id: 'sub_1', customer: 'cus_1', status: 'incomplete', metadata: { workspaceId: 'ws1', tier: 'PRO' } } },
+    });
+    await svc.handleWebhook(Buffer.from('{}'), 'sig');
+    expect(prisma.subscription.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ plan: 'FREE', status: 'incomplete' }) }),
+    );
+  });
+
   it('refuses checkout for the FREE tier', async () => {
     const { svc } = await buildService();
     await expect(svc.createCheckout('ws1', 'u1', 'FREE')).rejects.toThrow(/FREE/);

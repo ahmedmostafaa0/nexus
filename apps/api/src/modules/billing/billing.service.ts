@@ -122,11 +122,11 @@ export class BillingService {
   }
 
   /** Record a webhook event id once; returns true when it was already processed (idempotency). */
-  private async alreadyProcessed(eventId?: string): Promise<boolean> {
+  private async alreadyProcessed(eventId?: string, eventType = 'subscription.upsert'): Promise<boolean> {
     if (!eventId) return false;
     const existing = await this.prisma.webhookEvent.findUnique({ where: { eventId } });
     if (existing) return true;
-    await this.prisma.webhookEvent.create({ data: { provider: 'stripe', eventId, type: 'subscription.upsert' } });
+    await this.prisma.webhookEvent.create({ data: { provider: 'stripe', eventId, type: eventType } });
     return false;
   }
 
@@ -142,13 +142,18 @@ export class BillingService {
   }
 
   /** Activate a plan (called by webhook, or by the test stub completion endpoint). Idempotent by event id. */
-  async activatePlan(workspaceId: string, tier: PlanTier, eventId?: string, stripeCustomerId?: string, stripeSubscriptionId?: string) {
-    if (await this.alreadyProcessed(eventId)) return { duplicate: true };
+  async activatePlan(workspaceId: string, tier: PlanTier, eventId?: string, stripeCustomerId?: string, stripeSubscriptionId?: string, eventType?: string) {
+    if (await this.alreadyProcessed(eventId, eventType)) return { duplicate: true };
     const subscription = await this.upsertSubscription(workspaceId, { plan: tier, status: 'active', stripeCustomerId, stripeSubscriptionId });
     return { duplicate: false, subscription };
   }
 
-  /** Sync entitlements from a Stripe subscription's status. Only active/trialing/past_due keep the paid plan. */
+  /** Sync entitlements from a Stripe subscription's status. Only active/trialing/past_due keep the paid plan.
+   * Stripe does not guarantee webhook delivery order: a subscription.created event
+   * (status `incomplete`, emitted before the first payment) can arrive AFTER
+   * checkout.session.completed activated the plan. Pre-payment statuses must
+   * never downgrade an entitled subscription; only an explicit `canceled`
+   * status (or subscription.deleted) removes entitlements. */
   private async syncFromStripeSubscription(
     workspaceId: string,
     tier: PlanTier,
@@ -157,9 +162,26 @@ export class BillingService {
     stripeSubscriptionId: string | undefined,
     currentPeriodEnd: Date | undefined,
     eventId?: string,
+    eventType?: string,
   ) {
-    if (await this.alreadyProcessed(eventId)) return { duplicate: true };
+    if (await this.alreadyProcessed(eventId, eventType)) return { duplicate: true };
     const entitled = stripeStatus === 'active' || stripeStatus === 'trialing' || stripeStatus === 'past_due';
+    if (!entitled && stripeStatus !== 'canceled') {
+      const existing = await this.prisma.subscription.findUnique({ where: { workspaceId } });
+      if (existing && existing.plan !== 'FREE') {
+        // Stale pre-payment event for an already-entitled workspace: ignore.
+        return { duplicate: false, ignored: 'stale-status', subscription: existing };
+      }
+      // Not entitled yet: record Stripe ids without claiming cancellation.
+      const subscription = await this.upsertSubscription(workspaceId, {
+        plan: 'FREE',
+        status: stripeStatus,
+        stripeCustomerId,
+        stripeSubscriptionId,
+        currentPeriodEnd,
+      });
+      return { duplicate: false, subscription };
+    }
     const subscription = await this.upsertSubscription(workspaceId, {
       plan: entitled ? tier : 'FREE',
       status: stripeStatus === 'past_due' ? 'past_due' : stripeStatus === 'trialing' ? 'trialing' : entitled ? 'active' : 'canceled',
@@ -226,7 +248,7 @@ export class BillingService {
     switch (evt.type) {
       case 'checkout.session.completed': {
         if (!workspaceId || !tier) return { ignored: evt.type };
-        return this.activatePlan(workspaceId, tier, evt.id, customerId, subscriptionId);
+        return this.activatePlan(workspaceId, tier, evt.id, customerId, subscriptionId, evt.type);
       }
       case 'customer.subscription.created':
       case 'customer.subscription.updated': {
@@ -241,7 +263,7 @@ export class BillingService {
           t = t ?? (existing?.plan as PlanTier | undefined);
         }
         if (!ws || !t) return { ignored: evt.type };
-        return this.syncFromStripeSubscription(ws, t, stripeStatus, customerId, subscriptionId, periodEnd, evt.id);
+        return this.syncFromStripeSubscription(ws, t, stripeStatus, customerId, subscriptionId, periodEnd, evt.id, evt.type);
       }
       case 'customer.subscription.deleted': {
         let ws = workspaceId;
@@ -250,7 +272,7 @@ export class BillingService {
           ws = existing?.workspaceId;
         }
         if (!ws) return { ignored: evt.type };
-        if (await this.alreadyProcessed(evt.id)) return { duplicate: true };
+        if (await this.alreadyProcessed(evt.id, evt.type)) return { duplicate: true };
         const subscription = await this.upsertSubscription(ws, {
           plan: 'FREE',
           status: 'canceled',
@@ -262,7 +284,7 @@ export class BillingService {
       case 'invoice.payment_failed':
       case 'invoice.payment_succeeded': {
         if (!subscriptionId) return { ignored: evt.type };
-        if (await this.alreadyProcessed(evt.id)) return { duplicate: true };
+        if (await this.alreadyProcessed(evt.id, evt.type)) return { duplicate: true };
         await this.prisma.subscription.updateMany({
           where: { stripeSubscriptionId: subscriptionId },
           data: { status: evt.type === 'invoice.payment_failed' ? 'past_due' : 'active' },
