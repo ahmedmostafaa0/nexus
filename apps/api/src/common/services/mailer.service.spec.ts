@@ -67,100 +67,70 @@ describe('MailerService', () => {
     await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
   });
 
-  describe('Mailjet HTTPS transport', () => {
+  describe('Brevo HTTPS transport', () => {
     const realFetch = global.fetch;
     afterEach(() => { global.fetch = realFetch; });
 
-    const mailjetConfig = (extra: Record<string, string> = {}) =>
+    const brevoConfig = (extra: Record<string, string> = {}) =>
       fakeConfig({
         NODE_ENV: 'production',
-        MAILJET_API_KEY: 'api-key-test',
-        MAILJET_SECRET_KEY: 'secret-key-test',
+        BREVO_API_KEY: 'xkeysib-test',
         SMTP_FROM: 'Nexus <you@gmail.com>',
         ...extra,
       });
 
-    it('uses the Mailjet API when both keys are set and never touches SMTP', async () => {
-      const fetchMock = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12345, MessageUUID: 'uuid-1' }] }),
-      });
+    const okBrevo = () => jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ messageId: 'brevo-1' }),
+    });
+
+    it('uses the Brevo API when BREVO_API_KEY is set and never touches SMTP', async () => {
+      const fetchMock = okBrevo();
       global.fetch = fetchMock as unknown as typeof fetch;
-      const svc = new MailerService(mailjetConfig());
+      const svc = new MailerService(brevoConfig());
       await svc.sendVerification('user@example.com', 'User', 'https://app.example.com/verify?token=y');
       expect(mockCreateTransport).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('https://api.mailjet.com/v3.1/send');
-      expect((init.headers as Record<string, string>).Authorization).toBe(
-        `Basic ${Buffer.from('api-key-test:secret-key-test').toString('base64')}`,
-      );
+      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+      expect((init.headers as Record<string, string>)['api-key']).toBe('xkeysib-test');
       const body = JSON.parse(init.body as string);
-      expect(body.Messages).toHaveLength(1);
-      // Sender resolves to Mailjet's { Email, Name } identity object.
-      expect(body.Messages[0].From).toEqual({ Email: 'you@gmail.com', Name: 'Nexus' });
-      expect(body.Messages[0].To).toEqual([{ Email: 'user@example.com' }]);
-      expect(body.Messages[0].Subject).toBe('Verify your Nexus account');
-      expect(body.Messages[0].HTMLPart).toContain('token=y');
+      expect(body.sender).toEqual({ name: 'Nexus', email: 'you@gmail.com' });
+      expect(body.to).toEqual([{ email: 'user@example.com' }]);
+      expect(body.subject).toBe('Verify your Nexus account');
+      expect(body.htmlContent).toContain('token=y');
     });
 
-    it('prefers MAILJET_FROM over SMTP_FROM for the sender identity', async () => {
-      const fetchMock = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12346 }] }),
-      });
+    it('prefers BREVO_FROM over SMTP_FROM for the sender identity', async () => {
+      const fetchMock = okBrevo();
       global.fetch = fetchMock as unknown as typeof fetch;
-      const svc = new MailerService(mailjetConfig({ MAILJET_FROM: 'Nexus App <hello@nexus.app>' }));
+      const svc = new MailerService(brevoConfig({ BREVO_FROM: 'Nexus App <hello@nexus.app>' }));
       await svc.sendPasswordReset('user@example.com', 'https://app.example.com/reset?token=z');
       const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-      expect(body.Messages[0].From).toEqual({ Email: 'hello@nexus.app', Name: 'Nexus App' });
-      expect(body.Messages[0].Subject).toBe('Reset your Nexus password');
+      expect(body.sender).toEqual({ name: 'Nexus App', email: 'hello@nexus.app' });
+      expect(body.subject).toBe('Reset your Nexus password');
     });
 
-    it('treats a blank MAILJET_FROM as unset and falls back to SMTP_FROM', async () => {
-      const fetchMock = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12347 }] }),
-      });
+    it('treats a blank BREVO_FROM as unset and falls back to SMTP_FROM', async () => {
+      const fetchMock = okBrevo();
       global.fetch = fetchMock as unknown as typeof fetch;
-      const svc = new MailerService(mailjetConfig({ MAILJET_FROM: '' }));
+      const svc = new MailerService(brevoConfig({ BREVO_FROM: '' }));
       await svc.send('user@example.com', 'Hi', '<p>hi</p>');
       const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-      expect(body.Messages[0].From).toEqual({ Email: 'you@gmail.com', Name: 'Nexus' });
+      expect(body.sender).toEqual({ name: 'Nexus', email: 'you@gmail.com' });
     });
 
-    it('falls back to SMTP when only one Mailjet key is set (no API call)', async () => {
-      const fetchMock = jest.fn();
+    it('trims a padded BREVO_API_KEY before sending it as the header', async () => {
+      const fetchMock = okBrevo();
       global.fetch = fetchMock as unknown as typeof fetch;
-      const svc = new MailerService(
-        fakeConfig({
-          NODE_ENV: 'production',
-          MAILJET_API_KEY: 'api-key-only',
-          SMTP_HOST: 'smtp.gmail.com',
-          SMTP_PORT: '465',
-          SMTP_USER: 'you@gmail.com',
-          SMTP_PASS: 'app-password-fake',
-          SMTP_FROM: 'Nexus <you@gmail.com>',
-        }),
-      );
+      const svc = new MailerService(brevoConfig({ BREVO_API_KEY: '  xkeysib-test  ' }));
       await svc.send('user@example.com', 'Hi', '<p>hi</p>');
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(mockCreateTransport).toHaveBeenCalledTimes(1);
-      expect(mockSendMail).toHaveBeenCalledTimes(1);
+      expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)['api-key']).toBe('xkeysib-test');
     });
 
-    it('swallows Mailjet HTTP errors instead of throwing into request handlers', async () => {
+    it('swallows Brevo HTTP errors instead of throwing into request handlers', async () => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) }) as unknown as typeof fetch;
-      const svc = new MailerService(mailjetConfig());
-      await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
-    });
-
-    it('swallows a per-message rejection reported in a 200 response', async () => {
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ Messages: [{ Status: 'error', MessageID: 0 }] }),
-      }) as unknown as typeof fetch;
-      const svc = new MailerService(mailjetConfig());
+      const svc = new MailerService(brevoConfig());
       await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
     });
   });
