@@ -67,6 +67,6 @@ async function bootstrap() {
   logger.log(`Nexus API listening on port ${port} (docs: ${swaggerEnabled ? 'enabled at /api/docs' : 'disabled'})`);
 }
 bootstrap().catch((err) => {
-  console.error('Failed to start API', err);
+  new Logger('Bootstrap').error('Failed to start API', err instanceof Error ? err.stack : String(err));
   process.exit(1);
 });

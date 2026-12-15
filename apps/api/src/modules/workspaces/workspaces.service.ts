@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../../common/prisma.service';
@@ -21,6 +22,7 @@ export class WorkspacesService {
     private readonly mailer: MailerService,
     private readonly billing: BillingService,
     private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
   ) {}
 
   async create(userId: string, dto: CreateWorkspaceDto) {
@@ -117,7 +119,7 @@ export class WorkspacesService {
       update: { role, tokenHash: hashToken(raw), invitedById: userId, expiresAt: new Date(Date.now() + 7 * 86400_000), acceptedAt: null },
     });
     const inviter = await this.prisma.user.findUnique({ where: { id: userId } });
-    const webUrl = process.env.WEB_URL ?? 'http://localhost:3000';
+    const webUrl = this.config.get<string>('WEB_URL') ?? 'http://localhost:3000';
     void this.mailer.sendInvitation(targetEmail, workspace.name, `${webUrl}/invitations/accept?token=${raw}`, inviter?.name ?? 'A teammate');
     if (existingUser) {
       await this.notifications.notify({
@@ -129,7 +131,7 @@ export class WorkspacesService {
     const invitationView = { id: invitation.id, email: invitation.email, role: invitation.role };
     // The raw token is only ever returned outside production (local dev convenience).
     // In production the invitee receives it exclusively via email.
-    if (process.env.NODE_ENV === 'production') {
+    if (this.config.get<string>('NODE_ENV') === 'production') {
       return { invitation: invitationView };
     }
     return { invitation: invitationView, devToken: raw };
@@ -199,7 +201,12 @@ export class WorkspacesService {
   async leave(workspaceId: string, userId: string) {
     const membership = await this.rbac.getMembership(workspaceId, userId);
     if (membership.role === Role.OWNER) throw new BadRequestException('The owner must transfer ownership or delete the workspace');
-    await this.prisma.membership.delete({ where: { id: membership.id } });
+    // Mirror removeMember: clear this workspace's task assignments too, so a
+    // later re-join doesn't resurrect stale assignments.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.membership.delete({ where: { id: membership.id } });
+      await tx.taskAssignee.deleteMany({ where: { userId, task: { workspaceId } } });
+    });
     return { ok: true };
   }
 }

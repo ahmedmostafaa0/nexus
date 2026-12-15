@@ -204,13 +204,14 @@ export class BillingService {
     }
     const Stripe = (await import('stripe')).default;
     const stripe = new Stripe(stripeKey);
-    let event: InstanceType<typeof Stripe>['checkout']['sessions']['create'] extends never ? never : unknown;
+    type StripeEvent = { id: string; type: string; data: { object: Record<string, unknown> } };
+    let event: StripeEvent;
     try {
-      event = stripe.webhooks.constructEvent(rawBody, signature ?? '', secret);
+      event = stripe.webhooks.constructEvent(rawBody, signature ?? '', secret) as unknown as StripeEvent;
     } catch {
       throw new BadRequestException('Invalid Stripe webhook signature');
     }
-    const evt = event as { id: string; type: string; data: { object: Record<string, unknown> } };
+    const evt = event;
     const obj = evt.data.object;
     const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
     const meta = (obj.metadata ?? {}) as Record<string, unknown>;

@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { TaskPriority, TaskStatus } from '@prisma/client';
 import {
-  ArrayUnique, IsArray, IsEnum, IsOptional, IsString, MaxLength, MinLength,
+  ArrayUnique, IsArray, IsEnum, IsNumber, IsOptional, IsString, MaxLength, MinLength,
 } from 'class-validator';
 
 export class CreateTaskDto {
@@ -11,9 +11,9 @@ export class CreateTaskDto {
   @ApiProperty({ required: false, enum: TaskPriority }) @IsOptional() @IsEnum(TaskPriority) priority?: TaskPriority;
   @ApiProperty({ required: false }) @IsOptional() @IsString() dueDate?: string;
   @ApiProperty({ required: false }) @IsOptional() @IsString() startDate?: string;
-  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @IsString({ each: true }) assigneeIds?: string[];
-  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @IsString({ each: true }) labelIds?: string[];
-  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @IsString({ each: true }) dependsOnIds?: string[];
+  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) assigneeIds?: string[];
+  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) labelIds?: string[];
+  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) dependsOnIds?: string[];
 }
 
 export class UpdateTaskDto {
@@ -23,14 +23,14 @@ export class UpdateTaskDto {
   @ApiProperty({ required: false, enum: TaskPriority }) @IsOptional() @IsEnum(TaskPriority) priority?: TaskPriority;
   @ApiProperty({ required: false }) @IsOptional() @IsString() dueDate?: string;
   @ApiProperty({ required: false }) @IsOptional() @IsString() startDate?: string;
-  @ApiProperty({ required: false }) @IsOptional() position?: number;
+  @ApiProperty({ required: false }) @IsOptional() @IsNumber() position?: number;
   @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) assigneeIds?: string[];
-  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @IsString({ each: true }) labelIds?: string[];
+  @ApiProperty({ required: false, type: [String] }) @IsOptional() @IsArray() @ArrayUnique() @IsString({ each: true }) labelIds?: string[];
 }
 
 export class MoveTaskDto {
   @ApiProperty({ enum: TaskStatus }) @IsEnum(TaskStatus) status!: TaskStatus;
-  @ApiProperty({ required: false }) @IsOptional() position?: number;
+  @ApiProperty({ required: false }) @IsOptional() @IsNumber() position?: number;
 }
 
 export class CreateSubtaskDto {

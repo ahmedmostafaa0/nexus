@@ -59,13 +59,21 @@ export class FilesController {
       this.logger.error(`storage save failed for workspace=${ws}: ${(err as Error).message}`);
       throw new InternalServerErrorException('File upload to storage failed');
     }
-    const attachment = await this.prisma.attachment.create({
-      data: {
-        taskId, workspaceId: ws, filename: file.originalname, storageKey: key,
-        mimeType: file.mimetype, size: file.size, uploadedById: u.id,
-      },
-      include: { uploadedBy: { select: { id: true, name: true } } },
-    });
+    let attachment;
+    try {
+      attachment = await this.prisma.attachment.create({
+        data: {
+          taskId, workspaceId: ws, filename: file.originalname, storageKey: key,
+          mimeType: file.mimetype, size: file.size, uploadedById: u.id,
+        },
+        include: { uploadedBy: { select: { id: true, name: true } } },
+      });
+    } catch (err) {
+      // The row failed to persist — remove the just-stored blob so it is not
+      // orphaned in storage with no database reference.
+      await this.storage.delete(key);
+      throw err;
+    }
     this.realtime.emitToWorkspace(ws, 'task:updated', { id: taskId, attachment });
     return attachment;
   }
@@ -93,8 +101,10 @@ export class FilesController {
     await this.rbac.assert(ws, u.id, 'file:delete');
     const file = await this.prisma.attachment.findFirst({ where: { id: fileId, workspaceId: ws } });
     if (!file) throw new NotFoundException('File not found');
-    await this.storage.delete(file.storageKey);
+    // Row first, then blob: if the row delete fails the file stays reachable
+    // instead of pointing at a deleted blob (StorageService.delete never throws).
     await this.prisma.attachment.delete({ where: { id: fileId } });
+    await this.storage.delete(file.storageKey);
     return { ok: true };
   }
 }

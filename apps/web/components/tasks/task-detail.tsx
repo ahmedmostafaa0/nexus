@@ -1,8 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { archiveRestoredCheck } from './task-detail-helpers';
 import {
   Archive, CalendarClock, CheckSquare, Copy, FileDown, Link2, MessageSquare,
   Paperclip, Plus, RotateCcw, Send, Square, Trash2, X,
@@ -39,9 +38,13 @@ export function TaskDetail({
     queryFn: () => api<Task>(`/tasks/${taskId}?workspaceId=${workspaceId}`),
   });
 
-  useEffect(() => {
-    if (task) setSelectedLabels((task.labels ?? []).map((l) => l.id));
-  }, [task?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reset the label-picker selection when a different task is opened
+  // (React's "adjust state during render" pattern — no effect needed).
+  const [labelsTaskId, setLabelsTaskId] = useState<string | null>(null);
+  if (task && labelsTaskId !== task.id) {
+    setLabelsTaskId(task.id);
+    setSelectedLabels((task.labels ?? []).map((l) => l.id));
+  }
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['task', taskId] });
@@ -135,7 +138,7 @@ export function TaskDetail({
                   </div>
                   <div className="flex items-center gap-1">
                     <Button variant="ghost" size="icon" title="Duplicate task" onClick={() => duplicate.mutate()}><Copy className="size-4" /></Button>
-                    {archiveRestoredCheck(task.archivedAt) ? (
+                    {task.archivedAt ? (
                       <Button variant="ghost" size="icon" title="Restore task" onClick={() => archive.mutate(true)}><RotateCcw className="size-4" /></Button>
                     ) : (
                       <Button variant="ghost" size="icon" title="Archive task" onClick={() => archive.mutate(false)}><Archive className="size-4" /></Button>

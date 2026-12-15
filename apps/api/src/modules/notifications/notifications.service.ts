@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { NotificationType } from '@prisma/client';
 import { PrismaService } from '../../common/prisma.service';
 import { MailerService } from '../../common/services/mailer.service';
@@ -21,6 +22,7 @@ export class NotificationsService {
     private readonly prisma: PrismaService,
     private readonly mailer: MailerService,
     private readonly realtime: RealtimeGateway,
+    private readonly config: ConfigService,
   ) {}
 
   private prefsAllow(prefsJson: string, type: NotificationType): boolean {
@@ -47,7 +49,7 @@ export class NotificationsService {
     let emailEnabled = true;
     try { emailEnabled = JSON.parse(user.notificationPrefs || '{}').email !== false; } catch { /* default */ }
     if (emailEnabled && emailTypes.includes(input.type)) {
-      const webUrl = process.env.WEB_URL ?? 'http://localhost:3000';
+      const webUrl = this.config.get<string>('WEB_URL') ?? 'http://localhost:3000';
       void this.mailer.sendNotification(user.email, input.title, input.body, `${webUrl}${input.link ?? ''}`);
     }
     return notification;

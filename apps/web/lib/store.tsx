@@ -96,7 +96,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     queryFn: () => api<Workspace[]>('/workspaces'),
   });
 
-  const workspaces = query.data ?? [];
+  const workspaces = useMemo(() => query.data ?? [], [query.data]);
   const current = workspaces.find((w) => w.id === currentId) ?? workspaces[0] ?? null;
 
   useEffect(() => {
@@ -104,17 +104,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setCurrentIdState(current.id);
       try { localStorage.setItem('nexus.workspaceId', current.id); } catch { /* noop */ }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id]);
+  }, [current, currentId]);
 
   // Realtime: join current workspace room, invalidate queries on events.
+  // Depend on ids (not the re-derived objects) so the socket reconnects only
+  // when the workspace/user identity actually changes.
+  const currentWorkspaceId = current?.id ?? null;
+  const currentUserId = user?.id ?? null;
   useEffect(() => {
-    if (!current || !user) return;
+    if (!currentWorkspaceId || !currentUserId) return;
     const token = getAccessToken();
     if (!token) return;
     const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL ?? 'http://localhost:4000';
     const socket: Socket = io(socketUrl, { auth: { token }, transports: ['websocket', 'polling'] });
-    const join = () => { socket.emit('workspace:join', { workspaceId: current.id }, () => undefined); };
+    const join = () => { socket.emit('workspace:join', { workspaceId: currentWorkspaceId }, () => undefined); };
     socket.on('connect', join);
     const invalidate = () => {
       qc.invalidateQueries({ queryKey: ['tasks'] });
@@ -133,17 +136,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     socket.on('project:deleted', invalidate);
     socket.on('notification:new', invalidate);
     return () => { socket.disconnect(); };
-  }, [current?.id, user?.id, qc]);
+  }, [currentWorkspaceId, currentUserId, qc]);
 
   const setCurrentId = useCallback((id: string) => {
     setCurrentIdState(id);
     try { localStorage.setItem('nexus.workspaceId', id); } catch { /* noop */ }
   }, []);
 
+  const refetchWorkspaces = query.refetch;
   const value = useMemo<WorkspaceState>(() => ({
     workspaces, current, setCurrentId, isLoading: query.isLoading,
-    refetch: () => { void query.refetch(); },
-  }), [workspaces, current, setCurrentId, query.isLoading, query]);
+    refetch: () => { void refetchWorkspaces(); },
+  }), [workspaces, current, setCurrentId, query.isLoading, refetchWorkspaces]);
 
   return <WorkspaceCtx.Provider value={value}>{children}</WorkspaceCtx.Provider>;
 }

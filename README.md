@@ -13,9 +13,9 @@ Requirements: Node.js 22+ and a [Neon](https://neon.tech) PostgreSQL database
 
 ```powershell
 npm install
-# API env: copy .env.example values into apps/api/.env and set
-# DATABASE_URL (Neon pooled) + DIRECT_URL (Neon direct) + JWT secrets.
-# Web env: apps/web/.env.local with NEXT_PUBLIC_API_URL / NEXT_PUBLIC_SOCKET_URL.
+# Copy .env.example to .env in the REPO ROOT — that single file is loaded by
+# the API, Prisma (via the root db:* scripts), and the web app. Set
+# DATABASE_URL (Neon pooled) + DIRECT_URL (Neon direct) + JWT secrets there.
 npm run db:setup              # generate client, apply migrations, seed demo data
 npm run dev                   # API on :4000, web on :3000
 ```
@@ -41,6 +41,7 @@ apps/api    NestJS 11 + Prisma 6 + Socket.IO (REST under /api)
 apps/web    Next.js 15 + React 19 + Tailwind 3 + TanStack Query + dnd-kit
 docs/       Product brief, design doc, ADRs, deployment guide
 .github/workflows/ci.yml
+railpack.json  Railway build/start config for the API service
 ```
 
 ## Database (Neon PostgreSQL)
@@ -84,7 +85,7 @@ files use the `StorageService` local-disk driver by default; set
 | `npm run dev` | API (:4000) + web (:3000) in parallel |
 | `npm run build` | Build API then web |
 | `npm test` | API Jest (unit + integration) and web node tests |
-| `npm run lint` | ESLint (API) + Next lint (web) |
+| `npm run lint` | ESLint (API + web) |
 | `npm run db:setup` | Prisma generate + migrate deploy + seed (local) |
 | `npm run db:migrate` | Create/apply Prisma migrations (dev) |
 | `npm run db:deploy` | Apply migrations without prompting (CI/production) |
@@ -95,10 +96,11 @@ files use the `StorageService` local-disk driver by default; set
 See `.env.example`. Required in production (the API refuses to boot without
 them): `DATABASE_URL` / `DIRECT_URL` (Neon), `JWT_SECRET` /
 `JWT_REFRESH_SECRET` (≥32-char random values), `WEB_URL` / `CORS_ORIGIN`
-(deployed origins, no localhost). Optional: `SMTP_*` (unset = dev console
-transport), `STRIPE_*`, `STORAGE_DRIVER` + `CLOUDINARY_*`, `ENABLE_SWAGGER`,
-`DUE_REMINDERS_ENABLED`. Redis is not required (single-instance deployment;
-see `docs/DEPLOYMENT.md`).
+(deployed origins, no localhost). Optional: `BREVO_API_KEY`/`BREVO_FROM`
+(HTTPS email, preferred on hosts that block SMTP), `SMTP_*` fallback (unset =
+dev console transport), `STRIPE_*`, `STORAGE_DRIVER` + `CLOUDINARY_*`,
+`ENABLE_SWAGGER`, `DUE_REMINDERS_ENABLED`. Redis is not required
+(single-instance deployment; see `docs/DEPLOYMENT.md`).
 
 ## Security notes
 

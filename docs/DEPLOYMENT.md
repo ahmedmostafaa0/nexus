@@ -122,17 +122,20 @@ npm --workspace @nexus/web run build        # next build
 npm --workspace @nexus/web run start        # next start
 ```
 
-**Railway (API):** create a service from the GitHub repo, name it
-`nexus-server`, Root Directory = repo root (leave unset). Build command:
-`npm ci && npm --workspace @nexus/api run build`. Pre-deploy/release
-command: `npm run db:deploy`. Start command:
-`npm --workspace @nexus/api run start`. Railway injects `PORT`; set the
-health-check path to `/api/health`, replicas to 1, and all §2 variables in
-the service's environment settings. **Vercel (web):** import the repo as
-project `nexus`, Root Directory = `apps/web`, Framework = Next.js. Set
-`NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_SOCKET_URL` to the deployed Railway
-URL **before** the first production build (changing them later requires a
-redeploy — they are baked in at build time).
+**Railway (API):** the service `nexus-server` is connected to the GitHub
+repo (`ahmedmostafaa0/nexus`, branch `master`) and auto-deploys on every
+push. Its build/start commands come from **`railpack.json`** at the repo
+root (that file is authoritative): build =
+`npm ci && npm run db:generate && npm --workspace @nexus/api run build`;
+start = `npm run db:deploy && npm --workspace @nexus/api run start`.
+Railway injects `PORT`; health-check path is `/api/health`, replicas stay
+at 1, and all §2 variables live in the service's environment settings.
+**Vercel (web):** project `nexus` is likewise GitHub-connected (Root
+Directory `apps/web`, build `next build`, install `npm install`, Node
+22.x) and auto-deploys on push to `master`. Set `NEXT_PUBLIC_API_URL` /
+`NEXT_PUBLIC_SOCKET_URL` to the deployed Railway URL **before** a
+production build (changing them later requires a redeploy — they are
+baked in at build time).
 
 Health check: `GET /api/health` → `200 {status:"ok"}`; returns `503` when the
 database is unreachable. Point your platform's health/readiness probe here.
@@ -160,9 +163,10 @@ database is unreachable. Point your platform's health/readiness probe here.
 
 ## GitHub repository setup
 
-The repo is initialized locally (branch `master`, no remote yet). Create the
-GitHub repository and push — check `git remote -v` first (expect none) and
-never force-push over existing history:
+The repo lives on GitHub as the private repository
+`ahmedmostafaa0/nexus` (branch `master`); Vercel and Railway both
+auto-deploy from pushes to `master` (see §4). For a fresh fork/clone, the
+equivalent setup is:
 
 ```bash
 # Option A — GitHub CLI: create a private repo, add the remote, push
@@ -173,11 +177,9 @@ git remote add origin https://github.com/<username>/nexus.git
 git push -u origin master
 ```
 
-GitHub's default branch is `main`; either push `master` as-is or rename
-first (`git branch -M main`, then `git push -u origin main`) — same history,
-no rewrite.
-
-1. Create a private GitHub repository and push (commands above).
+1. Create a private GitHub repository and push (commands above). The
+   default branch used by CI and both deployments is `master`; never
+   force-push over existing history.
 2. `.gitignore` excludes all `.env*` files (except `.env.example` with
    placeholders only), `node_modules`, `.next`, `dist`, `uploads`, and `*.db`.
    Before the first push, run `git status` and confirm no `.env*` (other than
@@ -401,19 +403,21 @@ Total required cost: **$0** — no paid trials, no billing activation, no card
 verification. Providers rejected for requiring a card or blocking free-tier
 SMTP: Render, Fly.io, Northflank (see hosting architecture above).
 
-## Staging checklist (manual — nothing is deployed yet)
+## Staging checklist (deployed state — for a fresh staging environment)
 
-**Accounts & integrations to create**
-- [ ] GitHub: private repo created, code pushed, first CI run green
-- [ ] Neon: staging project/branch; copy pooled + direct connection strings
-- [ ] Brevo: free account created (no card), sender email verified via confirmation link, API key created with minimum scope (see Brevo section). (Gmail App Password only if using the SMTP fallback)
-- [ ] Cloudinary: cloud created; keys copied; plan upload-size limit checked
-- [ ] Stripe Sandbox: test-mode products/prices created (Pro $12/mo, Business
-      $25/mo — Price IDs into API env), `sk_test_…` copied; webhook endpoint
-      added after the API deploy (see Stripe Sandbox section)
-- [ ] Hosting: Vercel project `nexus` (Hobby, free, no card) + Railway
+The production staging deployment described in §4–§5 is live; this
+checklist records how it was provisioned and what a fresh environment
+needs. **Accounts & integrations:**
+- [x] GitHub: private repo `ahmedmostafaa0/nexus`, code pushed, CI green
+- [x] Neon: project/branch; pooled + direct connection strings configured
+- [x] Brevo: free account (no card), sender email verified, API key set
+      (Gmail App Password only if using the SMTP fallback)
+- [x] Cloudinary: cloud created; keys configured; plan limits checked
+- [x] Stripe Sandbox: test-mode products/prices (Pro $12/mo, Business
+      $25/mo), webhook endpoint registered against the deployed API
+- [x] Hosting: Vercel project `nexus` (Hobby, free, no card) + Railway
       service `nexus-server` (Free, no card; 1 replica; `*.up.railway.app`
-      URL); custom domains optional for staging
+      URL), both auto-deploying from `master`
 
 **Configuration**
 - [ ] API host env vars set (table in §2): `NODE_ENV=production`, pooled

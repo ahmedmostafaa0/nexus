@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, TaskStatus } from '@prisma/client';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Prisma, TaskPriority, TaskStatus } from '@prisma/client';
 import { PrismaService } from '../../common/prisma.service';
+import { StorageService } from '../../common/services/storage.service';
 import { RbacService } from '../../common/rbac/rbac.service';
 import { pageArgs, paginate } from '../../common/pagination';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -19,11 +20,15 @@ const taskInclude = {
 
 @Injectable()
 export class TasksService {
+  private readonly logger = new Logger(TasksService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rbac: RbacService,
     private readonly notifications: NotificationsService,
     private readonly realtime: RealtimeGateway,
+    // CommonModule is @Global, so StorageService injects without a module import.
+    private readonly storage: StorageService,
   ) {}
 
   private async assertProject(workspaceId: string, projectId: string) {
@@ -48,6 +53,26 @@ export class TasksService {
     }
   }
 
+  private async validateLabels(workspaceId: string, labelIds?: string[]) {
+    if (!labelIds?.length) return;
+    const labels = await this.prisma.label.findMany({
+      where: { workspaceId, id: { in: labelIds } }, select: { id: true },
+    });
+    if (labels.length !== new Set(labelIds).size) {
+      throw new BadRequestException('One or more labels do not exist in this workspace');
+    }
+  }
+
+  private async validateDependencies(workspaceId: string, dependsOnIds?: string[]) {
+    if (!dependsOnIds?.length) return;
+    const tasks = await this.prisma.task.findMany({
+      where: { workspaceId, id: { in: dependsOnIds } }, select: { id: true },
+    });
+    if (tasks.length !== new Set(dependsOnIds).size) {
+      throw new BadRequestException('One or more dependency tasks do not exist in this workspace');
+    }
+  }
+
   private async log(workspaceId: string, actorId: string, action: string, task: { id: string; projectId: string }, meta?: object) {
     await this.prisma.activityLog.create({
       data: {
@@ -57,14 +82,17 @@ export class TasksService {
     });
   }
 
-  private shape(task: Record<string, unknown>) {
-    const t = task as {
-      assignees?: { user: unknown }[]; labels?: { label: unknown }[]; [k: string]: unknown;
-    };
+  /**
+   * Flatten join rows (`assignees[].user`, `labels[].label`) into the API
+   * shape the web client consumes. Inferred from the Prisma payload type —
+   * no unsafe casts at call sites.
+   */
+  private shape<T extends { assignees?: { user: unknown }[]; labels?: { label: unknown }[] }>(task: T) {
+    const { assignees, labels, ...rest } = task;
     return {
-      ...t,
-      assignees: (t.assignees ?? []).map((a) => a.user),
-      labels: (t.labels ?? []).map((l) => l.label),
+      ...rest,
+      assignees: (assignees ?? []).map((a) => a.user),
+      labels: (labels ?? []).map((l) => l.label),
     };
   }
 
@@ -72,6 +100,8 @@ export class TasksService {
     await this.rbac.assert(workspaceId, userId, 'task:create');
     await this.assertProject(workspaceId, projectId);
     await this.validateAssignees(workspaceId, dto.assigneeIds);
+    await this.validateLabels(workspaceId, dto.labelIds);
+    await this.validateDependencies(workspaceId, dto.dependsOnIds);
     const last = await this.prisma.task.findFirst({
       where: { projectId, status: dto.status ?? 'TODO', archivedAt: null }, orderBy: { position: 'desc' }, select: { position: true },
     });
@@ -91,7 +121,7 @@ export class TasksService {
       include: taskInclude,
     });
     await this.log(workspaceId, userId, 'task.created', task);
-    const shaped = this.shape(task as never);
+    const shaped = this.shape(task);
     this.realtime.emitToWorkspace(workspaceId, 'task:created', shaped);
     if (dto.assigneeIds?.length) {
       await this.notifications.notifyMany(dto.assigneeIds.filter((id) => id !== userId), {
@@ -115,7 +145,7 @@ export class TasksService {
       ...(projectId ? { projectId } : {}),
       archivedAt: query.archived ? { not: null } : null,
       ...(query.status ? { status: query.status as TaskStatus } : {}),
-      ...(query.priority ? { priority: query.priority as never } : {}),
+      ...(query.priority ? { priority: query.priority as TaskPriority } : {}),
       ...(query.mine || query.assigneeId ? { assignees: { some: { userId: query.assigneeId ?? userId } } } : {}),
       ...(query.createdByMe ? { createdById: userId } : {}),
       ...(query.labelId ? { labels: { some: { labelId: query.labelId } } } : {}),
@@ -132,7 +162,7 @@ export class TasksService {
       this.prisma.task.findMany({ where, orderBy: [{ status: 'asc' }, { position: 'asc' }], skip: args.skip, take: args.take, include: taskInclude }),
       this.prisma.task.count({ where }),
     ]);
-    const result = paginate(items.map((t) => this.shape(t as never)), total, args);
+    const result = paginate(items.map((t) => this.shape(t)), total, args);
     return result;
   }
 
@@ -152,13 +182,14 @@ export class TasksService {
       },
     });
     if (!task) throw new NotFoundException('Task not found');
-    return this.shape(task as never);
+    return this.shape(task);
   }
 
   async update(workspaceId: string, taskId: string, userId: string, dto: UpdateTaskDto) {
     await this.rbac.assert(workspaceId, userId, 'task:update');
     const existing = await this.assertTask(workspaceId, taskId);
     await this.validateAssignees(workspaceId, dto.assigneeIds);
+    await this.validateLabels(workspaceId, dto.labelIds);
     const completedAt = dto.status === 'DONE' ? (existing.status === 'DONE' ? existing.completedAt : new Date())
       : dto.status ? null : undefined;
 
@@ -189,7 +220,7 @@ export class TasksService {
     await this.log(workspaceId, userId, 'task.updated', task, {
       status: dto.status, priority: dto.priority,
     });
-    const shaped = this.shape(task as never);
+    const shaped = this.shape(task);
     this.realtime.emitToWorkspace(workspaceId, 'task:updated', shaped);
     return shaped;
   }
@@ -207,7 +238,7 @@ export class TasksService {
       include: taskInclude,
     });
     await this.log(workspaceId, userId, 'task.moved', task, { status: dto.status });
-    const shaped = this.shape(task as never);
+    const shaped = this.shape(task);
     this.realtime.emitToWorkspace(workspaceId, 'task:updated', shaped);
     return shaped;
   }
@@ -215,11 +246,16 @@ export class TasksService {
   async duplicate(workspaceId: string, taskId: string, userId: string) {
     await this.rbac.assert(workspaceId, userId, 'task:create');
     const orig = await this.assertTask(workspaceId, taskId);
+    // Append at the end of the TODO column (same rule as create) instead of
+    // reusing the original's position, which would collide with its neighbours.
+    const last = await this.prisma.task.findFirst({
+      where: { projectId: orig.projectId, status: 'TODO', archivedAt: null }, orderBy: { position: 'desc' }, select: { position: true },
+    });
     const copy = await this.prisma.task.create({
       data: {
         projectId: orig.projectId, workspaceId, title: `${orig.title} (copy)`, description: orig.description,
         status: 'TODO', priority: orig.priority, dueDate: orig.dueDate, startDate: orig.startDate,
-        position: orig.position + 1, createdById: userId,
+        position: (last?.position ?? 0) + 1000, createdById: userId,
         assignees: { create: (await this.prisma.taskAssignee.findMany({ where: { taskId } })).map((a) => ({ userId: a.userId })) },
         subtasks: {
           create: (await this.prisma.subtask.findMany({ where: { taskId }, orderBy: { position: 'asc' } }))
@@ -230,7 +266,7 @@ export class TasksService {
       include: taskInclude,
     });
     await this.log(workspaceId, userId, 'task.duplicated', copy);
-    const shaped = this.shape(copy as never);
+    const shaped = this.shape(copy);
     this.realtime.emitToWorkspace(workspaceId, 'task:created', shaped);
     return shaped;
   }
@@ -240,7 +276,7 @@ export class TasksService {
     await this.assertTask(workspaceId, taskId);
     const task = await this.prisma.task.update({ where: { id: taskId }, data: { archivedAt: new Date() }, include: taskInclude });
     await this.log(workspaceId, userId, 'task.archived', task);
-    const shaped = this.shape(task as never);
+    const shaped = this.shape(task);
     this.realtime.emitToWorkspace(workspaceId, 'task:updated', shaped);
     return shaped;
   }
@@ -249,7 +285,7 @@ export class TasksService {
     await this.rbac.assert(workspaceId, userId, 'task:update');
     await this.assertTask(workspaceId, taskId);
     const task = await this.prisma.task.update({ where: { id: taskId }, data: { archivedAt: null }, include: taskInclude });
-    const shaped = this.shape(task as never);
+    const shaped = this.shape(task);
     this.realtime.emitToWorkspace(workspaceId, 'task:updated', shaped);
     return shaped;
   }
@@ -257,7 +293,20 @@ export class TasksService {
   async remove(workspaceId: string, taskId: string, userId: string) {
     await this.rbac.assert(workspaceId, userId, 'task:delete');
     await this.assertTask(workspaceId, taskId);
+    // Attachment rows cascade with the task, but their blobs need explicit
+    // storage cleanup (mirrors project deletion) — otherwise files leak in
+    // Cloudinary/local storage forever.
+    const attachments = await this.prisma.attachment.findMany({
+      where: { taskId }, select: { storageKey: true },
+    });
     await this.prisma.task.delete({ where: { id: taskId } });
+    for (const { storageKey } of attachments) {
+      try {
+        await this.storage.delete(storageKey);
+      } catch (err) {
+        this.logger.warn(`Failed to delete stored file for deleted task ${taskId}: ${(err as Error).message}`);
+      }
+    }
     this.realtime.emitToWorkspace(workspaceId, 'task:deleted', { id: taskId, workspaceId });
     return { ok: true };
   }
@@ -299,6 +348,9 @@ export class TasksService {
 
   async removeDependency(workspaceId: string, taskId: string, userId: string, dependsOnId: string) {
     await this.rbac.assert(workspaceId, userId, 'task:update');
+    // Tenant check first: without it, a member could delete dependency rows
+    // belonging to another workspace by guessing task ids.
+    await this.assertTask(workspaceId, taskId);
     await this.prisma.taskDependency.deleteMany({ where: { taskId, dependsOnId } });
     return { ok: true };
   }

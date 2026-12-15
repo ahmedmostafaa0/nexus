@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Param, Post, Headers, BadRequestException, Req } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsEnum } from 'class-validator';
@@ -13,7 +14,10 @@ class StubCompleteDto { @IsEnum(PlanTier) tier!: PlanTier }
 @ApiTags('billing')
 @Controller()
 export class BillingController {
-  constructor(private readonly billing: BillingService) {}
+  constructor(
+    private readonly billing: BillingService,
+    private readonly config: ConfigService,
+  ) {}
 
   @Get('billing/plans')
   plans() { return this.billing.planCatalog(); }
@@ -41,7 +45,7 @@ export class BillingController {
   @Post('workspaces/:workspaceId/billing/complete-stub')
   async completeStub(@CurrentUser() user: AuthUser, @Param('workspaceId') workspaceId: string, @Body() dto: StubCompleteDto) {
     if (dto.tier === 'FREE') throw new BadRequestException('Cannot purchase FREE plan');
-    if (process.env.STRIPE_SECRET_KEY) throw new BadRequestException('Stripe is configured; complete checkout via Stripe instead');
+    if (this.config.get<string>('STRIPE_SECRET_KEY')) throw new BadRequestException('Stripe is configured; complete checkout via Stripe instead');
     return this.billing.completeStub(workspaceId, user.id, dto.tier);
   }
 
