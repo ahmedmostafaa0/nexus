@@ -67,65 +67,88 @@ describe('MailerService', () => {
     await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
   });
 
-  describe('SMTP2GO HTTPS transport', () => {
+  describe('Mailjet HTTPS transport', () => {
     const realFetch = global.fetch;
     afterEach(() => { global.fetch = realFetch; });
 
-    it('uses the SMTP2GO API when SMTP2GO_API_KEY is set and never touches SMTP', async () => {
+    const mailjetConfig = (extra: Record<string, string> = {}) =>
+      fakeConfig({
+        NODE_ENV: 'production',
+        MAILJET_API_KEY: 'api-key-test',
+        MAILJET_SECRET_KEY: 'secret-key-test',
+        SMTP_FROM: 'Nexus <you@gmail.com>',
+        ...extra,
+      });
+
+    it('uses the Mailjet API when both keys are set and never touches SMTP', async () => {
       const fetchMock = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ data: { succeeded: 1, failed: 0, email_id: 's2g-1' } }),
+        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12345, MessageUUID: 'uuid-1' }] }),
       });
       global.fetch = fetchMock as unknown as typeof fetch;
-      const svc = new MailerService(
-        fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'api-test', SMTP_FROM: 'Nexus <you@gmail.com>' }),
-      );
+      const svc = new MailerService(mailjetConfig());
       await svc.sendVerification('user@example.com', 'User', 'https://app.example.com/verify?token=y');
       expect(mockCreateTransport).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('https://api.smtp2go.com/v3/email/send');
-      expect((init.headers as Record<string, string>)['X-Smtp2go-Api-Key']).toBe('api-test');
+      expect(url).toBe('https://api.mailjet.com/v3.1/send');
+      expect((init.headers as Record<string, string>).Authorization).toBe(
+        `Basic ${Buffer.from('api-key-test:secret-key-test').toString('base64')}`,
+      );
       const body = JSON.parse(init.body as string);
-      // Sender is resolved to the bare address (display-name form can be rejected).
-      expect(body.sender).toBe('you@gmail.com');
-      expect(body.to).toEqual(['user@example.com']);
-      expect(body.subject).toBe('Verify your Nexus account');
-      expect(body.html_body).toContain('token=y');
+      expect(body.Messages).toHaveLength(1);
+      // Sender resolves to Mailjet's { Email, Name } identity object.
+      expect(body.Messages[0].From).toEqual({ Email: 'you@gmail.com', Name: 'Nexus' });
+      expect(body.Messages[0].To).toEqual([{ Email: 'user@example.com' }]);
+      expect(body.Messages[0].Subject).toBe('Verify your Nexus account');
+      expect(body.Messages[0].HTMLPart).toContain('token=y');
     });
 
-    it('prefers SMTP2GO_FROM over SMTP_FROM for the sender address', async () => {
+    it('prefers MAILJET_FROM over SMTP_FROM for the sender identity', async () => {
       const fetchMock = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ data: { succeeded: 1, failed: 0, email_id: 's2g-2' } }),
+        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12346 }] }),
       });
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const svc = new MailerService(mailjetConfig({ MAILJET_FROM: 'Nexus App <hello@nexus.app>' }));
+      await svc.sendPasswordReset('user@example.com', 'https://app.example.com/reset?token=z');
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      expect(body.Messages[0].From).toEqual({ Email: 'hello@nexus.app', Name: 'Nexus App' });
+      expect(body.Messages[0].Subject).toBe('Reset your Nexus password');
+    });
+
+    it('falls back to SMTP when only one Mailjet key is set (no API call)', async () => {
+      const fetchMock = jest.fn();
       global.fetch = fetchMock as unknown as typeof fetch;
       const svc = new MailerService(
         fakeConfig({
           NODE_ENV: 'production',
-          SMTP2GO_API_KEY: 'api-test',
-          SMTP2GO_FROM: 'hello@nexus.app',
+          MAILJET_API_KEY: 'api-key-only',
+          SMTP_HOST: 'smtp.gmail.com',
+          SMTP_PORT: '465',
+          SMTP_USER: 'you@gmail.com',
+          SMTP_PASS: 'app-password-fake',
           SMTP_FROM: 'Nexus <you@gmail.com>',
         }),
       );
-      await svc.sendPasswordReset('user@example.com', 'https://app.example.com/reset?token=z');
-      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-      expect(body.sender).toBe('hello@nexus.app');
-      expect(body.subject).toBe('Reset your Nexus password');
+      await svc.send('user@example.com', 'Hi', '<p>hi</p>');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockCreateTransport).toHaveBeenCalledTimes(1);
+      expect(mockSendMail).toHaveBeenCalledTimes(1);
     });
 
-    it('swallows SMTP2GO HTTP errors instead of throwing into request handlers', async () => {
+    it('swallows Mailjet HTTP errors instead of throwing into request handlers', async () => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) }) as unknown as typeof fetch;
-      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'bad-key' }));
+      const svc = new MailerService(mailjetConfig());
       await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
     });
 
     it('swallows a per-message rejection reported in a 200 response', async () => {
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ data: { succeeded: 0, failed: 1, email_id: '' } }),
+        json: async () => ({ Messages: [{ Status: 'error', MessageID: 0 }] }),
       }) as unknown as typeof fetch;
-      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'api-test' }));
+      const svc = new MailerService(mailjetConfig());
       await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
     });
   });

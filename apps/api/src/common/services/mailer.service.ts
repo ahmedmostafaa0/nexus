@@ -4,11 +4,11 @@ import * as nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 
 /**
- * Email delivery. Preferred transport is the SMTP2GO HTTPS API when
- * SMTP2GO_API_KEY is set (some hosting egress blocks outbound SMTP ports
- * entirely, verified on Railway Free). Otherwise SMTP via Nodemailer
- * (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for implicit TLS or 587
- * for STARTTLS, SMTP_PASS = a Gmail App Password).
+ * Email delivery. Preferred transport is the Mailjet HTTPS API when
+ * MAILJET_API_KEY + MAILJET_SECRET_KEY are set (some hosting egress blocks
+ * outbound SMTP ports entirely, verified on Railway Free). Otherwise SMTP
+ * via Nodemailer (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for
+ * implicit TLS or 587 for STARTTLS, SMTP_PASS = a Gmail App Password).
  * Without either it falls back to a dev transport that discards mail and
  * logs only recipient/subject — never bodies or links, which carry single-use
  * tokens. In production, missing config is an explicit error (mail is
@@ -44,10 +44,16 @@ export class MailerService {
   }
 
   async send(to: string, subject: string, html: string): Promise<void> {
-    const smtp2goKey = this.config.get<string>('SMTP2GO_API_KEY');
-    if (smtp2goKey) {
-      await this.sendViaSmtp2go(smtp2goKey, to, subject, html);
+    const mailjetKey = this.config.get<string>('MAILJET_API_KEY');
+    const mailjetSecret = this.config.get<string>('MAILJET_SECRET_KEY');
+    if (mailjetKey && mailjetSecret) {
+      await this.sendViaMailjet(mailjetKey, mailjetSecret, to, subject, html);
       return;
+    }
+    if (mailjetKey || mailjetSecret) {
+      // Partial Mailjet config: fall through to SMTP/dev rather than failing
+      // silently, but make the misconfiguration visible in logs.
+      this.logger.warn('Only one of MAILJET_API_KEY / MAILJET_SECRET_KEY is set; Mailjet transport disabled, falling back to SMTP');
     }
     const hasSmtp = !!this.config.get<string>('SMTP_HOST');
     if (!hasSmtp && this.config.get<string>('NODE_ENV') === 'production') {
@@ -65,45 +71,56 @@ export class MailerService {
   }
 
   /**
-   * SMTP2GO accepts either a bare address ("Nexus <you@gmail.com>" display
-   * form may be rejected), so resolve config to the bare sender address:
-   * SMTP2GO_FROM ?? SMTP_FROM ?? SMTP_USER. The address must be authorized
-   * in the SMTP2GO dashboard (single-sender authorization is enough on the
-   * free plan; no owned domain/DNS required).
+   * Resolve the sender identity: MAILJET_FROM ?? SMTP_FROM ?? SMTP_USER,
+   * accepting "Name <address>" or a bare address. The address must be a
+   * validated sender in the Mailjet account (single-address validation via
+   * an activation link is enough on the free plan; no owned domain/DNS
+   * required for that route — domain authentication is optional).
    */
-  private senderAddress(): string {
+  private senderIdentity(): { name?: string; email: string } {
     const raw =
-      this.config.get<string>('SMTP2GO_FROM') ??
+      this.config.get<string>('MAILJET_FROM') ??
       this.config.get<string>('SMTP_FROM') ??
       this.config.get<string>('SMTP_USER') ??
-      'no-reply@nexus.app';
-    const match = raw.match(/<([^>]+)>/);
-    return (match ? match[1] : raw).trim();
+      'Nexus <no-reply@nexus.app>';
+    const match = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    if (match) return { name: match[1] || undefined, email: match[2].trim() };
+    return { email: raw.trim() };
   }
 
-  private async sendViaSmtp2go(apiKey: string, to: string, subject: string, html: string): Promise<void> {
+  private async sendViaMailjet(apiKey: string, secretKey: string, to: string, subject: string, html: string): Promise<void> {
     try {
-      const res = await fetch('https://api.smtp2go.com/v3/email/send', {
+      const { name, email } = this.senderIdentity();
+      const res = await fetch('https://api.mailjet.com/v3.1/send', {
         method: 'POST',
-        headers: { 'X-Smtp2go-Api-Key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${apiKey}:${secretKey}`).toString('base64')}`,
+          'Content-Type': 'application/json',
+          accept: 'application/json',
+        },
         body: JSON.stringify({
-          sender: this.senderAddress(),
-          to: [to],
-          subject,
-          html_body: html,
+          Messages: [
+            {
+              From: name ? { Email: email, Name: name } : { Email: email },
+              To: [{ Email: to }],
+              Subject: subject,
+              HTMLPart: html,
+            },
+          ],
         }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (!res.ok) throw new Error(`SMTP2GO API returned HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`Mailjet API returned HTTP ${res.status}`);
       const data = (await res.json().catch(() => null)) as
-        | { data?: { succeeded?: number; failed?: number; email_id?: string } }
+        | { Messages?: { Status?: string; MessageID?: number; MessageUUID?: string }[] }
         | null;
-      if (data?.data?.failed) {
-        throw new Error(`SMTP2GO rejected the message (failed=${data.data.failed})`);
+      const message = data?.Messages?.[0];
+      if (message?.Status !== 'success') {
+        throw new Error(`Mailjet rejected the message (status=${message?.Status ?? 'unknown'})`);
       }
-      this.logger.log(`mail sent (smtp2go) to=${to} subject="${subject}" id=${data?.data?.email_id ?? 'unknown'}`);
+      this.logger.log(`mail sent (mailjet) to=${to} subject="${subject}" id=${message.MessageID ?? message.MessageUUID ?? 'unknown'}`);
     } catch (err) {
-      this.logger.error(`mail failed (smtp2go) to=${to}: ${(err as Error).message}`);
+      this.logger.error(`mail failed (mailjet) to=${to}: ${(err as Error).message}`);
     }
   }
 

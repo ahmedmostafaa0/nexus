@@ -46,10 +46,11 @@ the requirement is *free with no payment card anywhere*:
 
 Verified on Railway Free (Dec 2026 staging): outbound SMTP on ports 587 and
 465 times out — the egress drops both, so Gmail SMTP cannot deliver from
-Railway. Use the SMTP2GO HTTPS API (`SMTP2GO_API_KEY`, see the SMTP2GO
-section below) on Railway; failures remain loud in logs (never silent). Both
-apps bind the platform-injected `$PORT` (web defaults 3000, API 4000), and
-the health probe targets `GET /api/health`. Database stays on Neon.
+Railway. Use the Mailjet HTTPS API (`MAILJET_API_KEY` +
+`MAILJET_SECRET_KEY`, see the Mailjet section below) on Railway; failures
+remain loud in logs (never silent). Both apps bind the
+platform-injected `$PORT` (web defaults 3000, API 4000), and the health
+probe targets `GET /api/health`. Database stays on Neon.
 
 ## 1. Provision Neon PostgreSQL
 
@@ -79,8 +80,8 @@ Optional:
 
 | Variable | Purpose |
 |---|---|
-| `SMTP2GO_API_KEY`, `SMTP2GO_FROM` (optional) | SMTP2GO HTTPS API email delivery — preferred transport when set (required on Railway, whose egress blocks SMTP). `SMTP2GO_FROM` defaults to `SMTP_FROM`, then `SMTP_USER`, and must be an SMTP2GO-authorized sender address |
-| `SMTP_HOST/PORT/USER/PASS/FROM` | SMTP email delivery (Gmail setup below), used only when `SMTP2GO_API_KEY` is unset. Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
+| `MAILJET_API_KEY`, `MAILJET_SECRET_KEY`, `MAILJET_FROM` (optional) | Mailjet HTTPS API email delivery — preferred transport when **both** keys are set (required on Railway, whose egress blocks SMTP). `MAILJET_FROM` defaults to `SMTP_FROM`, then `SMTP_USER`, and must be a Mailjet-validated sender address. Setting only one key logs a warning and falls back to SMTP |
+| `SMTP_HOST/PORT/USER/PASS/FROM` | SMTP email delivery (Gmail setup below), used only when the Mailjet keys are not both set. Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
 | `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | Cloudinary uploads (durable, ADR-008). Unset/`local` = disk under `UPLOAD_DIR` (fine for single-instance dev; uploads are lost on ephemeral redeploys) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | **Stripe Sandbox billing (test keys only — live `sk_live_…` keys are rejected at startup).** Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` (events listed in the Stripe Sandbox section below) |
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
@@ -188,43 +189,56 @@ no rewrite.
    fixtures scoped to that ephemeral database — never reuse them anywhere real.
 4. Never commit real secrets; rotate any secret that was ever committed.
 
-## SMTP2GO HTTPS API setup (email, preferred on Railway)
+## Mailjet HTTPS API setup (email, preferred on Railway)
 
 Railway Free egress blocks outbound SMTP 587/465 (verified in staging logs:
-connection timeouts), so Gmail SMTP cannot deliver from Railway. When
-`SMTP2GO_API_KEY` is set, the mailer sends via the SMTP2GO HTTPS API
-(`POST https://api.smtp2go.com/v3/email/send`) instead; SMTP settings are
-then ignored. Verified against SMTP2GO's official pricing page (Dec 2026):
-the Free Plan is **$0/mo, 1,000 emails/month (200/day), no credit card
-required at signup** — an ongoing plan, not a trial. Why SMTP2GO over the
-alternatives: SendGrid ended its free plan (trial only); Mailjet's free tier
-(6,000/mo, no card) requires owning a domain with SPF/DKIM DNS records;
-Resend and MailerSend are built around verified sending domains. SMTP2GO
-allows authorizing a single sender email address without owning a domain,
-which fits this project's no-domain setup.
+connection timeouts), so Gmail SMTP cannot deliver from Railway. When both
+`MAILJET_API_KEY` and `MAILJET_SECRET_KEY` are set, the mailer sends via
+the Mailjet HTTPS API (`POST https://api.mailjet.com/v3.1/send`, HTTP Basic
+auth with the key pair) instead; SMTP settings are then ignored. Verified
+against Mailjet's official pricing page and dev docs (Dec 2026): the Free
+Plan is **$0/mo, 6,000 emails/month (200/day cap), includes API + SMTP
+relay, and "no credit card required for the free plan at sign up"** — an
+ongoing plan, not a trial. Why Mailjet: its docs document a single-sender
+validation route — Mailjet sends an **activation email to the sender
+address**; clicking it (while logged in) validates that address with **no
+domain or DNS step**. (Domain authentication with SPF/DKIM TXT records is
+a separate, optional route that improves deliverability.) Rejected
+alternatives, per their official docs: Elastic Email ("The From address
+must be on a domain verified in Elastic Email"), Sender.net and Maileroo
+(domain DNS verification required; Maileroo's sandbox is capture-only),
+SendPulse (without a verified domain only a 50-email demo mode), SendGrid
+(free plan ended — trial only). Note: with a personal sender address (no
+authenticated domain), messages may land in spam more often — check before
+debugging credentials.
 
 Setup (free account, no card):
 
-1. Create a free account at [smtp2go.com](https://www.smtp2go.com) and stay
-   on the Free Plan — decline any paid upgrade prompts.
-2. In the dashboard, **authorize your sender email address** (Sending →
-   Sender verification / authorized senders — a confirmation email to your
-   Gmail is enough; domain DNS verification is optional). The authorized
-   address is what you put in `SMTP2GO_FROM` (or leave unset to fall back to
-   `SMTP_FROM`/`SMTP_USER`).
-3. Create an API key (Settings → API Keys) and set `SMTP2GO_API_KEY` plus
-   optionally `SMTP2GO_FROM=<authorized sender email>` on the server.
-   Never commit the key.
+1. Create a free account at [mailjet.com](https://www.mailjet.com) and stay
+   on the Free Plan — decline any paid upgrade prompts; never enter card
+   details.
+2. In the dashboard, **validate your sender email address** (Senders →
+   add the address → open the activation email sent to that inbox and
+   click the link). This single-address route needs inbox access only; no
+   DNS. The validated address is what you put in `MAILJET_FROM` (or leave
+   unset to fall back to `SMTP_FROM`/`SMTP_USER`).
+3. Create an API key pair (Account → API Keys): copy the **public API key**
+   → `MAILJET_API_KEY` and the **secret key** → `MAILJET_SECRET_KEY` on the
+   server, plus optionally `MAILJET_FROM=<validated sender email>`. Both
+   keys are required — one alone disables the Mailjet transport (warning
+   logged) and falls back to SMTP. Never commit the keys or paste them
+   into chat.
 4. Restart/redeploy the API and test: register a new account and confirm
-   the verification email arrives. Password resets and workspace
-   invitations use the same transport. Delivery failures (HTTP errors or
-   per-message rejections) are logged with recipient/subject only — never
-   message bodies or tokens.
+   the verification email arrives (check spam too). Password resets and
+   workspace invitations use the same transport. Delivery failures (HTTP
+   errors or per-message `Status !== "success"` rejections) are logged
+   with recipient/subject only — never message bodies, links, or keys.
 
 ## Gmail SMTP setup (email)
 
-Nexus can also send mail via Nodemailer + SMTP when `SMTP2GO_API_KEY` is unset
-and the host permits outbound SMTP. Gmail works without a custom domain:
+Nexus can also send mail via Nodemailer + SMTP when the Mailjet keys are
+not both set and the host permits outbound SMTP. Gmail works without a
+custom domain:
 
 1. On the Google account that will send mail, enable **2-Step Verification**
    (Google Account → Security).
@@ -376,7 +390,8 @@ returning to `?billing=success`.
 | Railway | Backend (`nexus-server`) | Free ($0, $5/mo credits) | **No** — railway.com/pricing |
 | Neon | PostgreSQL | Free | No — existing free project runs without a payment method |
 | Cloudinary | File storage | Free cloud | No card to create the free cloud (confirm in console at signup) |
-| Gmail | Email | Existing Google account | No paid service |
+| Mailjet | Email (primary, HTTPS API) | Free Plan ($0, 6,000 emails/mo, 200/day) | **No** — mailjet.com/pricing FAQ: no card required for the free plan at sign up |
+| Gmail | Email (SMTP fallback) | Existing Google account | No paid service |
 | Stripe Sandbox | Billing (test mode only) | Free Sandbox account | No — test mode needs no payment information; live keys are banned in this project |
 
 Total required cost: **$0** — no paid trials, no billing activation, no card
@@ -388,7 +403,7 @@ SMTP: Render, Fly.io, Northflank (see hosting architecture above).
 **Accounts & integrations to create**
 - [ ] GitHub: private repo created, code pushed, first CI run green
 - [ ] Neon: staging project/branch; copy pooled + direct connection strings
-- [ ] Gmail: 2-Step Verification on + App Password created (see Gmail section)
+- [ ] Mailjet: free account created (no card), sender email validated via activation link, API key pair copied (see Mailjet section). (Gmail App Password only if using the SMTP fallback)
 - [ ] Cloudinary: cloud created; keys copied; plan upload-size limit checked
 - [ ] Stripe Sandbox: test-mode products/prices created (Pro $12/mo, Business
       $25/mo — Price IDs into API env), `sk_test_…` copied; webhook endpoint
@@ -402,7 +417,7 @@ SMTP: Render, Fly.io, Northflank (see hosting architecture above).
       `DATABASE_URL`, direct `DIRECT_URL`, freshly generated `JWT_SECRET` +
       `JWT_REFRESH_SECRET` (never reuse local/CI values)
 - [ ] `CORS_ORIGIN` / `WEB_URL` = deployed HTTPS web origin(s), no localhost
-- [ ] `SMTP_*` set (Gmail), `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_*` set
+- [ ] `MAILJET_API_KEY` + `MAILJET_SECRET_KEY` set (plus optional `MAILJET_FROM`); `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_*` set
 - [ ] Web host: `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_SOCKET_URL` set **before**
       the web build
 
@@ -410,7 +425,7 @@ SMTP: Render, Fly.io, Northflank (see hosting architecture above).
 - [ ] `npm run db:deploy` against staging Neon (uses `DIRECT_URL`)
 - [ ] Build + start API → `GET https://<api-host>/api/health` returns 200
 - [ ] Build + start web → open the staging URL in a browser
-- [ ] Smoke test: register → verification email arrives via Gmail → sign in →
+- [ ] Smoke test: register → verification email arrives via Mailjet (check inbox + spam) → sign in →
       create workspace + task → invite teammate (email arrives) → attach a
       file, download it, delete it (Cloudinary) → realtime update in a second
       browser window
