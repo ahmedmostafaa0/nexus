@@ -9,7 +9,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import {
-  Archive, CalendarDays, GanttChartSquare, KanbanSquare, LayoutList, Pencil, Plus,
+  Archive, CalendarDays, GanttChartSquare, KanbanSquare, LayoutList, Pencil, Plus, RotateCcw, Trash2,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useWorkspace } from '@/lib/store';
@@ -257,6 +257,8 @@ function ProjectPageInner() {
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = searchParams.get('task');
@@ -268,9 +270,30 @@ function ProjectPageInner() {
       api(`/workspaces/${workspaceId}/tasks/${v.id}/move`, { method: 'POST', body: JSON.stringify({ status: v.status, position: v.position }) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['tasks'] }); qc.invalidateQueries({ queryKey: ['project', projectId] }); qc.invalidateQueries({ queryKey: ['dashboard'] }); },
   });
+  const onActionError = (err: unknown) => {
+    setConfirmArchive(false);
+    setConfirmDelete(false);
+    setActionError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+  };
+  const invalidateProjectQueries = () => {
+    qc.invalidateQueries({ queryKey: ['projects'] });
+    qc.invalidateQueries({ queryKey: ['project', projectId] });
+    qc.invalidateQueries({ queryKey: ['dashboard'] });
+  };
   const archiveProject = useMutation({
     mutationFn: () => api(`/workspaces/${workspaceId}/projects/${projectId}/archive`, { method: 'POST' }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['projects'] }); router.push('/projects'); },
+    onSuccess: () => { setConfirmArchive(false); invalidateProjectQueries(); },
+    onError: onActionError,
+  });
+  const restoreProject = useMutation({
+    mutationFn: () => api(`/workspaces/${workspaceId}/projects/${projectId}/restore`, { method: 'POST' }),
+    onSuccess: invalidateProjectQueries,
+    onError: onActionError,
+  });
+  const deleteProject = useMutation({
+    mutationFn: () => api(`/workspaces/${workspaceId}/projects/${projectId}`, { method: 'DELETE' }),
+    onSuccess: () => { invalidateProjectQueries(); router.push('/projects'); },
+    onError: onActionError,
   });
 
   const shown = useMemo(() => applyFilters(tasks, filters), [tasks, filters]);
@@ -298,12 +321,36 @@ function ProjectPageInner() {
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => setProjectFormOpen(true)}><Pencil className="size-3.5" /> Edit</Button>
-            <Button variant="outline" size="sm" onClick={() => setConfirmArchive(true)}><Archive className="size-3.5" /> Archive</Button>
+            {project.archivedAt ? (
+              <Button variant="outline" size="sm" disabled={restoreProject.isPending} onClick={() => restoreProject.mutate()}>
+                <RotateCcw className="size-3.5" /> Unarchive
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => setConfirmArchive(true)}><Archive className="size-3.5" /> Archive</Button>
+            )}
+            <Button
+              variant="ghost" size="sm"
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 className="size-3.5" /> Delete
+            </Button>
             <Button size="sm" onClick={() => setTaskFormOpen(true)}><Plus className="size-3.5" /> New task</Button>
           </>
         }
       />
-      {project.description && <p className="-mt-3 mb-5 max-w-2xl text-sm text-muted-foreground">{project.description}</p>}
+      {project.archivedAt && (
+        <p className="mb-4 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <Archive className="size-3" /> Archived — hidden from the active projects list
+        </p>
+      )}
+      {actionError && (
+        <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="font-medium hover:underline">Dismiss</button>
+        </div>
+      )}
+      {project.description && <p className="-mt-1 mb-5 max-w-2xl text-sm text-muted-foreground">{project.description}</p>}
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="flex rounded-lg border bg-muted/50 p-0.5" role="tablist" aria-label="Project views">
@@ -355,6 +402,12 @@ function ProjectPageInner() {
       <ConfirmDialog
         open={confirmArchive} onClose={() => setConfirmArchive(false)} onConfirm={() => archiveProject.mutate()}
         title="Archive this project?" description="Archived projects disappear from the active list but keep all their data. You can restore them later." confirmLabel="Archive project" loading={archiveProject.isPending}
+      />
+      <ConfirmDialog
+        open={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={() => deleteProject.mutate()}
+        title="Delete this project permanently?"
+        description={`"${project.name}" and all of its tasks, comments, and files will be permanently deleted. This cannot be undone.`}
+        confirmLabel="Delete project" loading={deleteProject.isPending}
       />
     </div>
   );

@@ -4,10 +4,11 @@ import * as nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 
 /**
- * Email delivery. Preferred transport is the Brevo HTTPS API when BREVO_API_KEY
- * is set (some hosting egress blocks outbound SMTP ports entirely). Otherwise
- * SMTP via Nodemailer (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for
- * implicit TLS or 587 for STARTTLS, SMTP_PASS = a Gmail App Password).
+ * Email delivery. Preferred transport is the SMTP2GO HTTPS API when
+ * SMTP2GO_API_KEY is set (some hosting egress blocks outbound SMTP ports
+ * entirely, verified on Railway Free). Otherwise SMTP via Nodemailer
+ * (e.g. Gmail: SMTP_HOST=smtp.gmail.com, port 465 for implicit TLS or 587
+ * for STARTTLS, SMTP_PASS = a Gmail App Password).
  * Without either it falls back to a dev transport that discards mail and
  * logs only recipient/subject — never bodies or links, which carry single-use
  * tokens. In production, missing config is an explicit error (mail is
@@ -43,9 +44,9 @@ export class MailerService {
   }
 
   async send(to: string, subject: string, html: string): Promise<void> {
-    const brevoKey = this.config.get<string>('BREVO_API_KEY');
-    if (brevoKey) {
-      await this.sendViaBrevo(brevoKey, to, subject, html);
+    const smtp2goKey = this.config.get<string>('SMTP2GO_API_KEY');
+    if (smtp2goKey) {
+      await this.sendViaSmtp2go(smtp2goKey, to, subject, html);
       return;
     }
     const hasSmtp = !!this.config.get<string>('SMTP_HOST');
@@ -63,35 +64,46 @@ export class MailerService {
     }
   }
 
-  private senderIdentity(): { name?: string; email: string } {
+  /**
+   * SMTP2GO accepts either a bare address ("Nexus <you@gmail.com>" display
+   * form may be rejected), so resolve config to the bare sender address:
+   * SMTP2GO_FROM ?? SMTP_FROM ?? SMTP_USER. The address must be authorized
+   * in the SMTP2GO dashboard (single-sender authorization is enough on the
+   * free plan; no owned domain/DNS required).
+   */
+  private senderAddress(): string {
     const raw =
-      this.config.get<string>('BREVO_FROM') ??
+      this.config.get<string>('SMTP2GO_FROM') ??
       this.config.get<string>('SMTP_FROM') ??
       this.config.get<string>('SMTP_USER') ??
-      'Nexus <no-reply@nexus.app>';
-    const match = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
-    if (match) return { name: match[1] || undefined, email: match[2].trim() };
-    return { email: raw.trim() };
+      'no-reply@nexus.app';
+    const match = raw.match(/<([^>]+)>/);
+    return (match ? match[1] : raw).trim();
   }
 
-  private async sendViaBrevo(apiKey: string, to: string, subject: string, html: string): Promise<void> {
+  private async sendViaSmtp2go(apiKey: string, to: string, subject: string, html: string): Promise<void> {
     try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      const res = await fetch('https://api.smtp2go.com/v3/email/send', {
         method: 'POST',
-        headers: { 'api-key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
+        headers: { 'X-Smtp2go-Api-Key': apiKey, 'Content-Type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({
-          sender: this.senderIdentity(),
-          to: [{ email: to }],
+          sender: this.senderAddress(),
+          to: [to],
           subject,
-          htmlContent: html,
+          html_body: html,
         }),
         signal: AbortSignal.timeout(15_000),
       });
-      if (!res.ok) throw new Error(`Brevo API returned HTTP ${res.status}`);
-      const data = (await res.json().catch(() => null)) as { messageId?: string } | null;
-      this.logger.log(`mail sent (brevo) to=${to} subject="${subject}" id=${data?.messageId ?? 'unknown'}`);
+      if (!res.ok) throw new Error(`SMTP2GO API returned HTTP ${res.status}`);
+      const data = (await res.json().catch(() => null)) as
+        | { data?: { succeeded?: number; failed?: number; email_id?: string } }
+        | null;
+      if (data?.data?.failed) {
+        throw new Error(`SMTP2GO rejected the message (failed=${data.data.failed})`);
+      }
+      this.logger.log(`mail sent (smtp2go) to=${to} subject="${subject}" id=${data?.data?.email_id ?? 'unknown'}`);
     } catch (err) {
-      this.logger.error(`mail failed (brevo) to=${to}: ${(err as Error).message}`);
+      this.logger.error(`mail failed (smtp2go) to=${to}: ${(err as Error).message}`);
     }
   }
 

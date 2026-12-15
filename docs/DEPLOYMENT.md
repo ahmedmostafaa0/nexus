@@ -46,8 +46,8 @@ the requirement is *free with no payment card anywhere*:
 
 Verified on Railway Free (Dec 2026 staging): outbound SMTP on ports 587 and
 465 times out — the egress drops both, so Gmail SMTP cannot deliver from
-Railway. Use the Brevo HTTPS API (`BREVO_API_KEY`, see the Brevo section
-below) on Railway; failures remain loud in logs (never silent). Both
+Railway. Use the SMTP2GO HTTPS API (`SMTP2GO_API_KEY`, see the SMTP2GO
+section below) on Railway; failures remain loud in logs (never silent). Both
 apps bind the platform-injected `$PORT` (web defaults 3000, API 4000), and
 the health probe targets `GET /api/health`. Database stays on Neon.
 
@@ -79,8 +79,8 @@ Optional:
 
 | Variable | Purpose |
 |---|---|
-| `BREVO_API_KEY`, `BREVO_FROM` (optional) | Brevo HTTPS API email delivery — preferred transport when set (required on Railway, whose egress blocks SMTP). `BREVO_FROM` defaults to `SMTP_FROM`, then `SMTP_USER`, and must be a Brevo-verified sender |
-| `SMTP_HOST/PORT/USER/PASS/FROM` | SMTP email delivery (Gmail setup below), used only when `BREVO_API_KEY` is unset. Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
+| `SMTP2GO_API_KEY`, `SMTP2GO_FROM` (optional) | SMTP2GO HTTPS API email delivery — preferred transport when set (required on Railway, whose egress blocks SMTP). `SMTP2GO_FROM` defaults to `SMTP_FROM`, then `SMTP_USER`, and must be an SMTP2GO-authorized sender address |
+| `SMTP_HOST/PORT/USER/PASS/FROM` | SMTP email delivery (Gmail setup below), used only when `SMTP2GO_API_KEY` is unset. Unset in production = mail dropped with an error log; unset in development = dev transport discards mail |
 | `STORAGE_DRIVER=cloudinary` + `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` | Cloudinary uploads (durable, ADR-008). Unset/`local` = disk under `UPLOAD_DIR` (fine for single-instance dev; uploads are lost on ephemeral redeploys) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS` | **Stripe Sandbox billing (test keys only — live `sk_live_…` keys are rejected at startup).** Unset = clearly-labeled test stub. Webhook URL: `https://<api-host>/api/billing/webhook` (events listed in the Stripe Sandbox section below) |
 | `ENABLE_SWAGGER=true` | Opt in to `/api/docs` in production (disabled by default) |
@@ -188,20 +188,42 @@ no rewrite.
    fixtures scoped to that ephemeral database — never reuse them anywhere real.
 4. Never commit real secrets; rotate any secret that was ever committed.
 
-## Brevo HTTPS API setup (email, preferred on Railway)
+## SMTP2GO HTTPS API setup (email, preferred on Railway)
 
 Railway Free egress blocks outbound SMTP 587/465 (verified in staging logs:
 connection timeouts), so Gmail SMTP cannot deliver from Railway. When
-`BREVO_API_KEY` is set, the mailer sends via the Brevo HTTPS API instead;
-SMTP settings are then ignored. Brevo free tier needs no payment card:
-create an account, verify your sender address (Settings → Senders — a
-confirmation email to your Gmail is enough for single-sender sending), copy
-an API key (Settings → API Keys), and set `BREVO_API_KEY` plus optionally
-`BREVO_FROM="Nexus <you@gmail.com>"` on the server. Never commit the key.
+`SMTP2GO_API_KEY` is set, the mailer sends via the SMTP2GO HTTPS API
+(`POST https://api.smtp2go.com/v3/email/send`) instead; SMTP settings are
+then ignored. Verified against SMTP2GO's official pricing page (Dec 2026):
+the Free Plan is **$0/mo, 1,000 emails/month (200/day), no credit card
+required at signup** — an ongoing plan, not a trial. Why SMTP2GO over the
+alternatives: SendGrid ended its free plan (trial only); Mailjet's free tier
+(6,000/mo, no card) requires owning a domain with SPF/DKIM DNS records;
+Resend and MailerSend are built around verified sending domains. SMTP2GO
+allows authorizing a single sender email address without owning a domain,
+which fits this project's no-domain setup.
+
+Setup (free account, no card):
+
+1. Create a free account at [smtp2go.com](https://www.smtp2go.com) and stay
+   on the Free Plan — decline any paid upgrade prompts.
+2. In the dashboard, **authorize your sender email address** (Sending →
+   Sender verification / authorized senders — a confirmation email to your
+   Gmail is enough; domain DNS verification is optional). The authorized
+   address is what you put in `SMTP2GO_FROM` (or leave unset to fall back to
+   `SMTP_FROM`/`SMTP_USER`).
+3. Create an API key (Settings → API Keys) and set `SMTP2GO_API_KEY` plus
+   optionally `SMTP2GO_FROM=<authorized sender email>` on the server.
+   Never commit the key.
+4. Restart/redeploy the API and test: register a new account and confirm
+   the verification email arrives. Password resets and workspace
+   invitations use the same transport. Delivery failures (HTTP errors or
+   per-message rejections) are logged with recipient/subject only — never
+   message bodies or tokens.
 
 ## Gmail SMTP setup (email)
 
-Nexus can also send mail via Nodemailer + SMTP when `BREVO_API_KEY` is unset
+Nexus can also send mail via Nodemailer + SMTP when `SMTP2GO_API_KEY` is unset
 and the host permits outbound SMTP. Gmail works without a custom domain:
 
 1. On the Google account that will send mail, enable **2-Step Verification**

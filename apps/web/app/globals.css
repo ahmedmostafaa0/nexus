@@ -50,4 +50,23 @@
   html { scroll-behavior: smooth; }
   body { @apply bg-background text-foreground antialiased; font-feature-settings: "cv11", "ss01"; }
   ::selection { background: hsl(239 84% 67% / 0.25); }
+
+  /* Slim, theme-aware scrollbars everywhere (never hidden). Firefox uses
+     the standard properties; Chrome/Edge/Safari use the prefixed pseudo-
+     elements. Thumb colors derive from the foreground token so both
+     light and dark modes stay legible, and brighten on hover. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--foreground) / 0.28) transparent;
+  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--foreground) / 0.22);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: hsl(var(--foreground) / 0.45); }
+  ::-webkit-scrollbar-corner { background: transparent; }
 }

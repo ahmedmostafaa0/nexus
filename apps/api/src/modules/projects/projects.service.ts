@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma.service';
 import { RbacService } from '../../common/rbac/rbac.service';
+import { StorageService } from '../../common/services/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { CreateProjectDto, UpdateProjectDto } from './projects.dto';
@@ -13,11 +14,16 @@ function deriveKey(name: string): string {
 
 @Injectable()
 export class ProjectsService {
+  private readonly logger = new Logger(ProjectsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rbac: RbacService,
     private readonly billing: BillingService,
     private readonly realtime: RealtimeGateway,
+    // CommonModule is @Global, so StorageService is injectable here without
+    // importing CommonModule into ProjectsModule.
+    private readonly storage: StorageService,
   ) {}
 
   private withProgress(project: Record<string, unknown> & { tasks: { status: string }[] }) {
@@ -112,14 +118,43 @@ export class ProjectsService {
     await this.rbac.assert(workspaceId, userId, 'project:update');
     const existing = await this.prisma.project.findFirst({ where: { id: projectId, workspaceId } });
     if (!existing) throw new NotFoundException('Project not found');
-    return this.prisma.project.update({ where: { id: projectId }, data: { archivedAt: null } });
+    const project = await this.prisma.project.update({
+      where: { id: projectId },
+      data: { archivedAt: null },
+      include: { tasks: { select: { status: true } } },
+    });
+    const result = this.withProgress(project as never);
+    this.realtime.emitToWorkspace(workspaceId, 'project:updated', result);
+    return result;
   }
 
+  /**
+   * Permanent deletion. Prisma relations cascade (tasks and their children,
+   * comments, attachments rows, activity rows), but ActivityLog.projectId is
+   * a plain column (no FK), so trail rows are removed explicitly. Attachment
+   * blobs live in object storage — delete them best-effort after the DB rows
+   * are gone; failures are logged (StorageService.delete never throws for
+   * cloudinary/local, both are safe) and never block deletion.
+   */
   async remove(workspaceId: string, userId: string, projectId: string) {
     await this.rbac.assert(workspaceId, userId, 'project:delete');
     const existing = await this.prisma.project.findFirst({ where: { id: projectId, workspaceId } });
     if (!existing) throw new NotFoundException('Project not found');
-    await this.prisma.project.delete({ where: { id: projectId } });
+    const attachments = await this.prisma.attachment.findMany({
+      where: { workspaceId, task: { projectId } },
+      select: { storageKey: true },
+    });
+    await this.prisma.$transaction([
+      this.prisma.activityLog.deleteMany({ where: { workspaceId, projectId } }),
+      this.prisma.project.delete({ where: { id: projectId } }),
+    ]);
+    for (const { storageKey } of attachments) {
+      try {
+        await this.storage.delete(storageKey);
+      } catch (err) {
+        this.logger.warn(`Failed to delete stored file for deleted project ${projectId}: ${(err as Error).message}`);
+      }
+    }
     this.realtime.emitToWorkspace(workspaceId, 'project:deleted', { id: projectId });
     return { ok: true };
   }

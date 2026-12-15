@@ -67,32 +67,65 @@ describe('MailerService', () => {
     await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
   });
 
-  describe('Brevo HTTPS transport', () => {
+  describe('SMTP2GO HTTPS transport', () => {
     const realFetch = global.fetch;
     afterEach(() => { global.fetch = realFetch; });
 
-    it('uses the Brevo API when BREVO_API_KEY is set and never touches SMTP', async () => {
-      const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ messageId: 'brevo-1' }) });
+    it('uses the SMTP2GO API when SMTP2GO_API_KEY is set and never touches SMTP', async () => {
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: { succeeded: 1, failed: 0, email_id: 's2g-1' } }),
+      });
       global.fetch = fetchMock as unknown as typeof fetch;
       const svc = new MailerService(
-        fakeConfig({ NODE_ENV: 'production', BREVO_API_KEY: 'xkeysib-test', SMTP_FROM: 'Nexus <you@gmail.com>' }),
+        fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'api-test', SMTP_FROM: 'Nexus <you@gmail.com>' }),
       );
       await svc.sendVerification('user@example.com', 'User', 'https://app.example.com/verify?token=y');
       expect(mockCreateTransport).not.toHaveBeenCalled();
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
-      expect((init.headers as Record<string, string>)['api-key']).toBe('xkeysib-test');
+      expect(url).toBe('https://api.smtp2go.com/v3/email/send');
+      expect((init.headers as Record<string, string>)['X-Smtp2go-Api-Key']).toBe('api-test');
       const body = JSON.parse(init.body as string);
-      expect(body.sender).toEqual({ name: 'Nexus', email: 'you@gmail.com' });
-      expect(body.to).toEqual([{ email: 'user@example.com' }]);
+      // Sender is resolved to the bare address (display-name form can be rejected).
+      expect(body.sender).toBe('you@gmail.com');
+      expect(body.to).toEqual(['user@example.com']);
       expect(body.subject).toBe('Verify your Nexus account');
-      expect(body.htmlContent).toContain('token=y');
+      expect(body.html_body).toContain('token=y');
     });
 
-    it('swallows Brevo HTTP errors instead of throwing into request handlers', async () => {
+    it('prefers SMTP2GO_FROM over SMTP_FROM for the sender address', async () => {
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: { succeeded: 1, failed: 0, email_id: 's2g-2' } }),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const svc = new MailerService(
+        fakeConfig({
+          NODE_ENV: 'production',
+          SMTP2GO_API_KEY: 'api-test',
+          SMTP2GO_FROM: 'hello@nexus.app',
+          SMTP_FROM: 'Nexus <you@gmail.com>',
+        }),
+      );
+      await svc.sendPasswordReset('user@example.com', 'https://app.example.com/reset?token=z');
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      expect(body.sender).toBe('hello@nexus.app');
+      expect(body.subject).toBe('Reset your Nexus password');
+    });
+
+    it('swallows SMTP2GO HTTP errors instead of throwing into request handlers', async () => {
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) }) as unknown as typeof fetch;
-      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', BREVO_API_KEY: 'bad-key' }));
+      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'bad-key' }));
+      await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
+    });
+
+    it('swallows a per-message rejection reported in a 200 response', async () => {
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: { succeeded: 0, failed: 1, email_id: '' } }),
+      }) as unknown as typeof fetch;
+      const svc = new MailerService(fakeConfig({ NODE_ENV: 'production', SMTP2GO_API_KEY: 'api-test' }));
       await expect(svc.send('user@example.com', 'Hi', '<p>hi</p>')).resolves.toBeUndefined();
     });
   });
