@@ -78,11 +78,11 @@ export class MailerService {
    * required for that route — domain authentication is optional).
    */
   private senderIdentity(): { name?: string; email: string } {
+    // Empty strings (present-but-blank env vars) must not shadow fallbacks.
     const raw =
-      this.config.get<string>('MAILJET_FROM') ??
-      this.config.get<string>('SMTP_FROM') ??
-      this.config.get<string>('SMTP_USER') ??
-      'Nexus <no-reply@nexus.app>';
+      [this.config.get<string>('MAILJET_FROM'), this.config.get<string>('SMTP_FROM'), this.config.get<string>('SMTP_USER')]
+        .map((value) => value?.trim())
+        .find((value): value is string => !!value) ?? 'Nexus <no-reply@nexus.app>';
     const match = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
     if (match) return { name: match[1] || undefined, email: match[2].trim() };
     return { email: raw.trim() };

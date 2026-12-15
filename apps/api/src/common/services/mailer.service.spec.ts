@@ -117,6 +117,18 @@ describe('MailerService', () => {
       expect(body.Messages[0].Subject).toBe('Reset your Nexus password');
     });
 
+    it('treats a blank MAILJET_FROM as unset and falls back to SMTP_FROM', async () => {
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ Messages: [{ Status: 'success', MessageID: 12347 }] }),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const svc = new MailerService(mailjetConfig({ MAILJET_FROM: '' }));
+      await svc.send('user@example.com', 'Hi', '<p>hi</p>');
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+      expect(body.Messages[0].From).toEqual({ Email: 'you@gmail.com', Name: 'Nexus' });
+    });
+
     it('falls back to SMTP when only one Mailjet key is set (no API call)', async () => {
       const fetchMock = jest.fn();
       global.fetch = fetchMock as unknown as typeof fetch;
